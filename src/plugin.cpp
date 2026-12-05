@@ -31,6 +31,7 @@ static void OnMessage(SKSE::MessagingInterface::Message* msg) {
     }
 }
 SKSEPluginLoad(const SKSE::LoadInterface* skse) {
+    if (!skse) return false;
     SKSE::Init(skse);
     auto dir = SKSE::log::log_directory();
     if (!dir) return false;
@@ -38,9 +39,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
     auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(dir->string(), true);
     spdlog::set_default_logger(std::make_shared<spdlog::logger>("ALE", sink));
     spdlog::flush_on(spdlog::level::info);
-    spdlog::info("AnimationLimitExtender 0.1.0 - diagnostics only");
-    if (skse->RuntimeVersion() != REL::Version{1,6,1170,0}) {
-        spdlog::error("Unsupported runtime"); return false;
+    spdlog::info("AnimationLimitExtender 0.1.1 - diagnostics only");
+    const auto version = skse->RuntimeVersion();
+    spdlog::info("Runtime: {}.{}.{}.{}", version[0], version[1], version[2], version[3]);
+    if (version[0] != 1 || (version[1] != 6 && version[1] != 7)) {
+        spdlog::error("Unsupported runtime family"); return false;
     }
-    return SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
+    const auto* messaging = SKSE::GetMessagingInterface();
+    return messaging && messaging->RegisterListener(OnMessage);
 }

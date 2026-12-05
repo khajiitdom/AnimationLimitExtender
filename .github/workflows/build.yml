@@ -7,9 +7,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+        run: cmake -S . -B build -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static-md "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - name: Build
         run: cmake --build build --config Release
+      - name: Inspect DLL imports
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dumpbin) { throw "dumpbin not found" }
+          $imports = & $dumpbin.FullName /DEPENDENTS build/Release/AnimationLimitExtender.dll
+          $imports | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed" }
+          if ($imports -match "(?i)^\s*(fmt[^\s]*|spdlog[^\s]*)\.dll\s*$") { throw "Unexpected dynamic fmt/spdlog dependency" }
       - name: Package
         shell: pwsh
         run: |
