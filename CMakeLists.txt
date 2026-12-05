@@ -14,3 +14,7 @@ FetchContent_Declare(commonlibsse
 FetchContent_MakeAvailable(commonlibsse)
 include(${commonlibsse_SOURCE_DIR}/cmake/CommonLibSSE.cmake)
 add_commonlibsse_plugin(AnimationLimitExtender SOURCES src/plugin.cpp)
+
+# CommonLib headers require the shared definitions before Relocation.h.
+# Apply to every translation unit, including generated plugin metadata.
+target_precompile_headers(AnimationLimitExtender PRIVATE <SKSE/Impl/PCH.h>)
