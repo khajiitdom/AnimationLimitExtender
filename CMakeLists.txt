@@ -17,4 +17,4 @@ add_commonlibsse_plugin(AnimationLimitExtender SOURCES src/plugin.cpp)
 
 # CommonLib headers require the shared definitions before Relocation.h.
 # Apply to every translation unit, including generated plugin metadata.
-target_precompile_headers(AnimationLimitExtender PRIVATE <SKSE/Impl/PCH.h>)
+target_precompile_headers(AnimationLimitExtender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
