@@ -4,3 +4,6 @@ v0.1.2: experimental diagnostics only. Research target: 200,000 animations per H
 
 ## v0.2.0
 Experimental read-only native graph diagnostics for 1.6.1170 only, queued after load/new game. Reports player graph project names, animationNames array size/capacity, and setup binding slot array size/capacity. Does not count non-null bindings or every loaded creature project. Native reads are untested in game; disable plugin if unstable. No engine limit changes. 200,000 remains a research target.
+
+## v0.2.1
+Read-only inspection of character binding variant only if its vtable matches hkbAnimationBindingSet exactly; report slot count and non-null pointer count (not active clips). Also report nested asset name entries. No native changes. Native reads remain experimental and require runtime testing.

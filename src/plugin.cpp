@@ -34,7 +34,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.2.0 - diagnostics only");
+        Log("AnimationLimitExtender 0.2.1 - diagnostics only");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -95,9 +95,37 @@ namespace {
                 const auto* strings = data ? data->stringData.get() : nullptr;
                 const auto* bindings = setup->animationBindingSet.get();
                 lines.push_back(strings ? "  animationNames: " + ArrayInfo(strings->animationNames) : "  animationNames unavailable");
+                if (strings) {
+                    const auto& names = strings->animationNames;
+                    if (names.size() >= 0 && names.size() <= 2000000 && names.capacity() >= names.size() && (names.size() == 0 || names.data())) {
+                        std::size_t nested = 0;
+                        for (std::int32_t i = 0; i < names.size(); ++i) {
+                            const auto& assets = names[i].assetNames;
+                            if (assets.size() >= 0 && assets.capacity() >= assets.size()) nested += static_cast<std::size_t>(assets.size());
+                        }
+                        lines.push_back("  nested asset name entries: " + std::to_string(nested));
+                    }
+                }
                 lines.push_back(bindings ? "  setup binding slots: " + ArrayInfo(bindings->bindings) : "  setup binding set unavailable");
-                lines.push_back(std::string("  character binding variant: ") +
-                    (graph->characterInstance.animationBindingSet.get() == bindings ? "same as setup" : "different or unavailable"));
+                const auto* variant = graph->characterInstance.animationBindingSet.get();
+                if (!variant) {
+                    lines.push_back("  character binding variant: null");
+                } else {
+                    const auto actual = *reinterpret_cast<const std::uintptr_t* const*>(variant);
+                    const REL::Relocation<std::uintptr_t> expected{RE::hkbAnimationBindingSet::VTABLE[0]};
+                    if (reinterpret_cast<std::uintptr_t>(actual) != expected.address()) {
+                        lines.push_back("  character binding variant: non-null, unrecognized vtable; not dereferenced");
+                    } else {
+                        const auto* set = static_cast<const RE::hkbAnimationBindingSet*>(variant);
+                        lines.push_back("  character binding slots: " + ArrayInfo(set->bindings));
+                        const auto& slots = set->bindings;
+                        if (slots.size() >= 0 && slots.size() <= 2000000 && slots.capacity() >= slots.size() && (slots.size() == 0 || slots.data())) {
+                            std::size_t populated = 0;
+                            for (std::int32_t i = 0; i < slots.size(); ++i) if (slots[i]) ++populated;
+                            lines.push_back("  character non-null slots: " + std::to_string(populated));
+                        }
+                    }
+                }
             }
         }
         for (const auto& line : lines) Log(line);
