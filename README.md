@@ -37,3 +37,6 @@ Native file-manager Queue/Unload passthrough hooks (slots 1/3) based on Animatio
 
 ## v0.3.8
 Build fix for MSVC C2664 in loader observer installation: use an opaque void* fourth argument for the synchronized generator, which is never dereferenced, preserving the four-argument Windows x64 ABI. Compile-time checks enforce both hook signatures match FileFn. Existing loader behavior and MO2 INI defaults unchanged. Build/runtime verification pending.
+
+## v0.3.9
+Adds opt-in Load slot 2 passthrough with bool return (Animation Injector source aac46ebc, PairedStartHooks.cpp and AnimationLoadObserver.cpp). Queue/Unload retain int32_t ABI. Up to 64 Load observations include bounded, vtable-checked binding-set/wrapper/binding/animation pointer snapshots before and after the call. Numeric identities only; not a lifetime guarantee, not proof of residency across threads, and no dereference after Unload. Unknown owners skipped. No native allocation, virtual remapping or extended registration; no extra trampoline. Build/runtime pending.

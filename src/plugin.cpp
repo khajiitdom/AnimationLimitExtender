@@ -49,7 +49,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.3.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -382,7 +382,7 @@ namespace {
             std::ostringstream line;
             line << "Native loader " << (Queue ? "Queue" : "Unload") << " sample " << sample
                  << " result=" << result << " sync=" << (sync != nullptr);
-            if (hasCharacter) line << " character=0x" << std::hex << character << std::dec;
+            if (hasCharacter) line << " character=0x" << std::hex << character << " clip=0x" << address << std::dec;
             if (readBefore) line << " indexBefore=" << before << " userDataBefore=" << (userBefore != 0);
             if (readAfter) line << " indexAfter=" << after << " userDataAfter=" << (userAfter != 0);
             Log(line.str());
@@ -390,6 +390,78 @@ namespace {
         return result;
     }
 
+    // Load returns bool, unlike Queue/Unload (int32_t). Preserve the ABI.
+    using LoadFn = bool (*)(RE::AnimationFileManagerSingleton*, const RE::hkbContext&,
+        RE::hkbClipGenerator*, void*);
+    std::atomic<LoadFn> priorLoad{nullptr};
+    std::atomic<unsigned> loadSamples{0};
+
+    // Numeric identities are observations only, never retained as owning pointers.
+    // Bounds and vtables checked before following any nested binding field.
+    std::string LoaderBindingSnapshot(std::uintptr_t character, std::uint16_t index) {
+        std::uintptr_t set = 0, vt = 0, array = 0, slot = 0, binding = 0, animation = 0;
+        std::int32_t count = 0;
+        if (!character || index == 0xffff) return "unavailable";
+        if (!ReadValue(character + 0x68, set) || !set) {
+            std::uintptr_t setup = 0;
+            if (!ReadValue(character + 0x50, setup) || !setup || !ReadValue(setup + 0x38, set) || !set)
+                return "set unavailable";
+        }
+        const REL::Relocation<std::uintptr_t> expected{RE::hkbAnimationBindingSet::VTABLE[0]};
+        if (!ReadValue(set, vt) || vt != expected.address()) return "set type mismatch";
+        std::ostringstream out;
+        out << "set=0x" << std::hex << set << std::dec;
+        if (!ReadValue(set + 0x10, array) || !ReadValue(set + 0x18, count) ||
+            count < 0 || count > 2000000 || !array || index >= count)
+            return out.str() + " index outside binding array";
+        out << " slots=" << count;
+        if (!ReadValue(array + static_cast<std::uintptr_t>(index)*8, slot) || !slot)
+            return out.str() + " slot unavailable";
+        out << " wrapper=0x" << std::hex << slot;
+        const REL::Relocation<std::uintptr_t> wrapperType{RE::VTABLE_hkbAnimationBindingWithTriggers[0]};
+        if (!ReadValue(slot, vt) || vt != wrapperType.address()) return out.str() + " wrapper type mismatch";
+        if (!ReadValue(slot + 0x10, binding) || !binding) return out.str() + " binding absent";
+        out << " binding=0x" << binding;
+        const REL::Relocation<std::uintptr_t> bindingType{RE::VTABLE_hkaAnimationBinding[0]};
+        if (!ReadValue(binding, vt) || vt != bindingType.address()) return out.str() + " binding type mismatch";
+        if (!ReadValue(binding + 0x18, animation)) return out.str() + " animation unreadable";
+        out << " animation=0x" << animation;
+        return out.str();
+    }
+
+    bool ObserveLoad(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
+        RE::hkbClipGenerator* clip, void* sync) {
+        const auto original = priorLoad.load(std::memory_order_acquire);
+        unsigned sample = 0;
+        if (!ReserveLoaderSample(loadSamples, sample)) return original(self, ctx, clip, sync);
+        std::uintptr_t character = 0;
+        std::uint16_t index = 0xffff;
+        const auto address = reinterpret_cast<std::uintptr_t>(clip);
+        const bool readable = ReadValue(reinterpret_cast<std::uintptr_t>(&ctx), character) &&
+            clip && ReadValue(address + 0x70, index);
+        std::string before;
+        try { if (readable) before = LoaderBindingSnapshot(character, index); } catch (...) {}
+        const bool result = original(self, ctx, clip, sync);
+        try {
+            // Re-read only the scalar fields available even on OAR dummy clips.
+            std::uintptr_t afterCharacter = 0;
+            std::uint16_t afterIndex = 0xffff;
+            const bool afterReadable = ReadValue(reinterpret_cast<std::uintptr_t>(&ctx), afterCharacter) &&
+                clip && ReadValue(address + 0x70, afterIndex);
+            std::ostringstream line;
+            line << "Native loader Load sample " << sample << " result=" << result
+                 << " sync=" << (sync != nullptr) << " character=0x" << std::hex << character
+                 << " clip=0x" << address << std::dec << " indexBefore=" << index
+                 << " before={" << before << "} indexAfter=" << afterIndex << " after={";
+            if (afterReadable && afterCharacter == character) line << LoaderBindingSnapshot(afterCharacter, afterIndex);
+            else line << "unavailable or changed character";
+            line << "}";
+            Log(line.str());
+        } catch (...) {}
+        return result;
+    }
+
+    static_assert(std::is_same_v<decltype(&ObserveLoad), LoadFn>);
     static_assert(std::is_same_v<decltype(&ObserveFile<true>), FileFn>);
     static_assert(std::is_same_v<decltype(&ObserveFile<false>), FileFn>);
 
@@ -402,7 +474,7 @@ namespace {
         const auto injector = ::GetModuleHandleW(L"AnimationInjector.dll");
         if (!injector) { Log("Native loader observer: Injector unavailable; skipped"); return; }
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_AnimationFileManagerSingleton[0]};
-        const auto install = [&](unsigned slot, std::atomic<FileFn>& prior, FileFn replacement, const char* label) {
+        const auto install = [&]<class Fn>(unsigned slot, std::atomic<Fn>& prior, Fn replacement, const char* label) {
             const auto cell = table.address() + slot * sizeof(void*);
             std::uintptr_t old = 0;
             MEMORY_BASIC_INFORMATION mbi{};
@@ -414,7 +486,7 @@ namespace {
                 !(mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
                 Log(std::string("Native loader observer: ") + label + " unknown owner; skipped"); return;
             }
-            prior.store(reinterpret_cast<FileFn>(old), std::memory_order_release);
+            prior.store(reinterpret_cast<Fn>(old), std::memory_order_release);
             DWORD protection = 0;
             if (!::VirtualProtect(reinterpret_cast<void*>(cell), sizeof(void*), PAGE_READWRITE, &protection)) {
                 Log(std::string("Native loader observer: ") + label + " protection failed"); return;
@@ -428,6 +500,7 @@ namespace {
             if (!restored) Log("Native loader observer: WARNING page protection restore failed");
         };
         install(1, priorQueue, &ObserveFile<true>, "Queue");
+        install(2, priorLoad, &ObserveLoad, "Load");
         install(3, priorUnload, &ObserveFile<false>, "Unload");
     }
 
