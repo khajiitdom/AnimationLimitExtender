@@ -10,6 +10,8 @@ jobs:
         run: cmake -S . -B build -A x64 -DVCPKG_TARGET_TRIPLET=x64-windows-static-md "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
       - name: Build
         run: cmake --build build --config Release
+      - name: Test virtual registry
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Inspect DLL imports
         shell: pwsh
         run: |

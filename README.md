@@ -10,3 +10,6 @@ Read-only inspection of character binding variant only if its vtable matches hkb
 
 ## v0.2.2
 Remove invalid nested asset reads (observed impossible counts on 1.6.1170). Report slot headroom against the 65,534 reference ceiling. MO2 artifact name is Animation Limit Extender, with generated meta.ini using the manifest version. No native limit changes.
+
+## v0.3.0
+Standalone 32-bit virtual catalogue foundation and CI tests for 200,000 IDs, preserving existing native indices and rejecting overflow. New IDs are intentionally unbound; no native slot remapping or engine integration. DLL remains the verified diagnostics path. OAR 3.2.1 source audit (ersh1/OpenAnimationReplacer commit 4d8c0f1): Hooks.cpp binding limit and synchronized index arithmetic; OpenAnimationReplacer.cpp replacement/load/unload functions and synchronized offsets use uint16_t; ActiveSynchronizedAnimation.cpp also stores uint16_t indices. These paths require coordinated changes before a real extended limit is possible. Stable MO2 package retained.

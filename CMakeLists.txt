@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.2.2 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.3.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -18,3 +18,9 @@ add_commonlibsse_plugin(AnimationLimitExtender SOURCES src/plugin.cpp)
 # CommonLib headers require the shared definitions before Relocation.h.
 # Apply to every translation unit, including generated plugin metadata.
 target_precompile_headers(AnimationLimitExtender PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
+
+# Standalone registry tests; no engine dependencies.
+add_executable(ALERegistryTests tests/VirtualRegistryTests.cpp)
+target_include_directories(ALERegistryTests PRIVATE src)
+enable_testing()
+add_test(NAME ALERegistryTests COMMAND ALERegistryTests)
