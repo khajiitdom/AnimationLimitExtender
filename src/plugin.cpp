@@ -50,7 +50,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -529,12 +529,152 @@ namespace {
         install(3, priorUnload, &ObserveFile<false>, "Unload");
     }
 
+    // One experimental registration probe. Use the actual native constructor
+    // for the tagged Havok string; never reallocate the game's name array.
+    constexpr char kProbeName[] = "Animations\\\\ALE\\\\ReservationProbe.hkx";
+    using RegistrationFn = void (*)(RE::hkbCharacterStringData*, RE::hkbAnimationBindingSet*,
+        void*, RE::hkbBehaviorGraph*, const char*, void*);
+    std::atomic<RegistrationFn> priorRegistration{nullptr};
+    std::atomic<bool> probeAttempted{false};
+
+    bool ReadSmallString(std::uintptr_t address, std::string& value) {
+        value.clear();
+        for (std::size_t i=0; i<260; ++i) {
+            char c = 0;
+            if (!ReadValue(address+i,c)) return false;
+            if (!c) return true;
+            value.push_back(c);
+        }
+        return false;
+    }
+
+    void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
+        void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
+        auto original = priorRegistration.load(std::memory_order_acquire);
+        int reserved = -1;
+        try {
+            std::string project, directory;
+            std::uintptr_t name = 0, vt = 0;
+            const auto addr = reinterpret_cast<std::uintptr_t>(strings);
+            const REL::Relocation<std::uintptr_t> stringType{RE::hkbCharacterStringData::VTABLE[0]};
+            if (strings && set && path && ReadValue(addr,vt) && vt==stringType.address() &&
+                ReadValue(addr+0xa0,name) && name &&
+                ReadSmallString(name & ~std::uintptr_t{1},project) &&
+                _stricmp(project.c_str(),"DefaultFemale")==0 &&
+                ReadSmallString(reinterpret_cast<std::uintptr_t>(path),directory) &&
+                (_stricmp(directory.c_str(),"Actors\\\\Character\\\\")==0 ||
+                 _stricmp(directory.c_str(),"Actors\\\\Character")==0) &&
+                !probeAttempted.exchange(true)) {
+                // Runtime layout uses hkStringPtr elements, as in OAR/Injector.
+                // The CommonLib v3.7 declared element type is different.
+                auto& names=*reinterpret_cast<RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
+                const auto n=names.size();
+                const auto cap=names.capacity();
+                bool unique=true;
+                if (n<=0 || n>=60000 || cap<=n || !names.data()) unique=false;
+                if (unique) {
+                    for (int i=0;i<n;++i) {
+                        std::uintptr_t raw=0;
+                        std::string current;
+                        if (!ReadValue(reinterpret_cast<std::uintptr_t>(names.data())+8ULL*i,raw) ||
+                            !raw || !ReadSmallString(raw & ~std::uintptr_t{1},current)) {
+                            unique=false; break;
+                        }
+                        if (_stricmp(current.c_str(),kProbeName)==0) {unique=false; break;}
+                    }
+                }
+                if (unique) {
+                    // Constructor ID used by Animation Injector NodeFactory::MakeString.
+                    using Ctor=void (*)(RE::hkStringPtr*,const char*);
+                    const REL::Relocation<Ctor> ctor{REL::ID(57231)};
+                    auto* cell=names.data()+n;
+                    std::memset(cell,0,sizeof(RE::hkStringPtr));
+                    ctor(cell,kProbeName);
+                    if (cell->c_str() && _stricmp(cell->c_str(),kProbeName)==0) {
+                        names._size=n+1;
+                        reserved=n;
+                        Log("Registration probe: appended name index="+std::to_string(n));
+                    } else Log("Registration probe: string construction failed");
+                } else Log("Registration probe: name table guard rejected reservation");
+            }
+        } catch (...) {}
+        // OAR must still run: it calculates synchronized offset after our append.
+        original(strings,set,loader,graph,path,annotations);
+        if (reserved>=0) {
+            try {
+                std::uintptr_t vt=0, array=0, wrapper=0, wvt=0;
+                std::int32_t count=0;
+                const auto a=reinterpret_cast<std::uintptr_t>(set);
+                const REL::Relocation<std::uintptr_t> setType{RE::hkbAnimationBindingSet::VTABLE[0]};
+                const REL::Relocation<std::uintptr_t> wrapperType{RE::VTABLE_hkbAnimationBindingWithTriggers[0]};
+                const bool valid=ReadValue(a,vt) && vt==setType.address() &&
+                    ReadValue(a+0x10,array) && array && ReadValue(a+0x18,count) &&
+                    count>reserved && count<=65534 &&
+                    ReadValue(array+8ULL*reserved,wrapper) && wrapper &&
+                    ReadValue(wrapper,wvt) && wvt==wrapperType.address();
+                Log("Registration probe: index="+std::to_string(reserved)+
+                    " binding count="+std::to_string(count)+
+                    (valid?" native wrapper verified":" native wrapper NOT verified")+
+                    "; no reuse or playback authorized");
+            } catch (...) {}
+        }
+    }
+
+    bool ExecutableInModule(std::uintptr_t address, HMODULE owner) {
+        MEMORY_BASIC_INFORMATION m{};
+        return address && owner && ::VirtualQuery(reinterpret_cast<const void*>(address),&m,sizeof(m)) &&
+            m.State==MEM_COMMIT && m.Type==MEM_IMAGE && m.AllocationBase==reinterpret_cast<void*>(owner) &&
+            !(m.Protect & (PAGE_GUARD|PAGE_NOACCESS)) &&
+            (m.Protect & (PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
+    }
+
+    void InstallRegistrationProbe() {
+        if (!nativeEnabled) return;
+        const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        if (::GetPrivateProfileIntW(L"Experimental",L"EnableRegistrationProbe",0,ini.c_str())!=1) return;
+        if (!fs::is_regular_file("Data/Meshes/Actors/Character/Animations/ALE/ReservationProbe.hkx")) {
+            Log("Registration probe: test HKX missing; skipped"); return;
+        }
+        const auto oar=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+        const REL::Relocation<std::uintptr_t> function{REL::ID(63846)};
+        const auto call=function.address()+0x101;
+        std::array<unsigned char,5> bytes{};
+        if (!ExecutableInModule(call,::GetModuleHandleW(nullptr)) || !ReadValue(call,bytes) || bytes[0]!=0xe8) {
+            Log("Registration probe: callsite mismatch; skipped"); return;
+        }
+        std::int32_t displacement=0;
+        std::memcpy(&displacement,bytes.data()+1,4);
+        const auto target=call+5+static_cast<std::intptr_t>(displacement);
+        std::uintptr_t destination=target;
+        // CommonLib 5-byte call targets a 14-byte FF25 absolute jump stub.
+        if (!ExecutableInModule(destination,oar)) {
+            std::array<unsigned char,6> stub{};
+            if (!ReadValue(target,stub) || stub[0]!=0xff || stub[1]!=0x25) {
+                Log("Registration probe: unrecognized call target; skipped"); return;
+            }
+            std::int32_t offset=0;
+            std::memcpy(&offset,stub.data()+2,4);
+            if (!ReadValue(target+6+static_cast<std::intptr_t>(offset),destination) ||
+                !ExecutableInModule(destination,oar)) {
+                Log("Registration probe: target not OAR; skipped"); return;
+            }
+        }
+        priorRegistration.store(reinterpret_cast<RegistrationFn>(target),std::memory_order_release);
+        SKSE::AllocTrampoline(14);
+        auto& trampoline=SKSE::GetTrampoline();
+        if (trampoline.free_size()<14) { Log("Registration probe: insufficient trampoline; skipped"); return; }
+        std::array<unsigned char,5> verify{};
+        if (!ReadValue(call,verify) || verify!=bytes) { Log("Registration probe: call changed; skipped"); return; }
+        trampoline.write_call<5>(call,RegistrationProbe);
+        Log("Registration probe: installed before OAR; trampoline used="+std::to_string(trampoline.allocated_size()));
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
