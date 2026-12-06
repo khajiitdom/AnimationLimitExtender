@@ -16,6 +16,7 @@
 #include <cstring>
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
+#include <RE/A/AnimationFileManagerSingleton.h>
 #include <array>
 #include <iomanip>
 #include <sstream>
@@ -47,7 +48,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.3.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -336,12 +337,102 @@ namespace {
                 "; samples reserved=" + std::to_string(activationSamples.load(std::memory_order_relaxed)));
     }
 
+    // Runtime loader ABI from Animation Injector aac46ebc, not CommonLib v3.7
+    // (whose slots 1 and 3 are still declared as unknown). Chain only the
+    // known Injector entry; never call these functions on synthetic objects.
+    using FileFn = std::int32_t (*)(RE::AnimationFileManagerSingleton*, const RE::hkbContext&,
+        RE::hkbClipGenerator*, RE::BSSynchronizedClipGenerator*);
+    std::atomic<FileFn> priorQueue{nullptr}, priorUnload{nullptr};
+    std::atomic<unsigned> queueSamples{0}, unloadSamples{0};
+    constexpr unsigned kLoaderSamples = 64;
+
+    bool ReserveLoaderSample(std::atomic<unsigned>& counter, unsigned& n) noexcept {
+        n = counter.load(std::memory_order_relaxed);
+        while (n < kLoaderSamples) {
+            if (counter.compare_exchange_weak(n, n+1, std::memory_order_relaxed)) return true;
+        }
+        return false;
+    }
+
+    template<bool Queue>
+    std::int32_t ObserveFile(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
+        RE::hkbClipGenerator* clip, RE::BSSynchronizedClipGenerator* sync) {
+        auto& previous = Queue ? priorQueue : priorUnload;
+        auto& counter = Queue ? queueSamples : unloadSamples;
+        const auto original = previous.load(std::memory_order_acquire);
+        unsigned sample = 0;
+        if (!ReserveLoaderSample(counter, sample)) return original(self, ctx, clip, sync);
+        // OAR passes truncated synthetic context/clip objects. Read only the
+        // first character pointer and scalar fields known present in its dummy.
+        // Never read a vtable or animationControl from an arbitrary loader clip.
+        std::uintptr_t character = 0;
+        std::uint16_t before = 0xffff, after = 0xffff;
+        std::uint64_t userBefore = 0, userAfter = 0;
+        const auto address = reinterpret_cast<std::uintptr_t>(clip);
+        const bool hasCharacter = ReadValue(reinterpret_cast<std::uintptr_t>(&ctx), character);
+        const bool readBefore = clip && ReadValue(address + 0x70, before) && ReadValue(address + 0x30, userBefore);
+        const auto result = original(self, ctx, clip, sync);
+        // Do not touch the clip after an Unload: it may be retired by the chain.
+        bool readAfter = false;
+        if constexpr (Queue) {
+            readAfter = clip && ReadValue(address + 0x70, after) && ReadValue(address + 0x30, userAfter);
+        }
+        try {
+            std::ostringstream line;
+            line << "Native loader " << (Queue ? "Queue" : "Unload") << " sample " << sample
+                 << " result=" << result << " sync=" << (sync != nullptr);
+            if (hasCharacter) line << " character=0x" << std::hex << character << std::dec;
+            if (readBefore) line << " indexBefore=" << before << " userDataBefore=" << (userBefore != 0);
+            if (readAfter) line << " indexAfter=" << after << " userDataAfter=" << (userAfter != 0);
+            Log(line.str());
+        } catch (...) {}
+        return result;
+    }
+
+    void InstallLoaderObserver() {
+        if (!nativeEnabled) return;
+        const auto ini = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        if (::GetPrivateProfileIntW(L"Experimental", L"EnableLoaderObserver", 0, ini.c_str()) != 1) {
+            Log("Native loader observer: disabled by configuration"); return;
+        }
+        const auto injector = ::GetModuleHandleW(L"AnimationInjector.dll");
+        if (!injector) { Log("Native loader observer: Injector unavailable; skipped"); return; }
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_AnimationFileManagerSingleton[0]};
+        const auto install = [&](unsigned slot, std::atomic<FileFn>& prior, FileFn replacement, const char* label) {
+            const auto cell = table.address() + slot * sizeof(void*);
+            std::uintptr_t old = 0;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!ReadValue(cell, old) || !old ||
+                !::VirtualQuery(reinterpret_cast<const void*>(old), &mbi, sizeof(mbi)) ||
+                mbi.State != MEM_COMMIT || mbi.Type != MEM_IMAGE ||
+                mbi.AllocationBase != reinterpret_cast<void*>(injector) ||
+                (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                !(mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+                Log(std::string("Native loader observer: ") + label + " unknown owner; skipped"); return;
+            }
+            prior.store(reinterpret_cast<FileFn>(old), std::memory_order_release);
+            DWORD protection = 0;
+            if (!::VirtualProtect(reinterpret_cast<void*>(cell), sizeof(void*), PAGE_READWRITE, &protection)) {
+                Log(std::string("Native loader observer: ") + label + " protection failed"); return;
+            }
+            const auto observed = ::InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(cell),
+                reinterpret_cast<void*>(replacement), reinterpret_cast<void*>(old));
+            DWORD ignored = 0;
+            const bool restored = ::VirtualProtect(reinterpret_cast<void*>(cell), sizeof(void*), protection, &ignored) != 0;
+            Log(std::string("Native loader observer: ") + label +
+                (observed == reinterpret_cast<void*>(old) ? " chained to AnimationInjector" : " changed during install; skipped"));
+            if (!restored) Log("Native loader observer: WARNING page protection restore failed");
+        };
+        install(1, priorQueue, &ObserveFile<true>, "Queue");
+        install(3, priorUnload, &ObserveFile<false>, "Unload");
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
