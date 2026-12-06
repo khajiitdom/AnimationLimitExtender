@@ -14,6 +14,7 @@
 #include <mutex>
 #include <atomic>
 #include <cstring>
+#include <type_traits>
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -48,7 +49,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.3.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -341,7 +342,7 @@ namespace {
     // (whose slots 1 and 3 are still declared as unknown). Chain only the
     // known Injector entry; never call these functions on synthetic objects.
     using FileFn = std::int32_t (*)(RE::AnimationFileManagerSingleton*, const RE::hkbContext&,
-        RE::hkbClipGenerator*, RE::BSSynchronizedClipGenerator*);
+        RE::hkbClipGenerator*, void*);
     std::atomic<FileFn> priorQueue{nullptr}, priorUnload{nullptr};
     std::atomic<unsigned> queueSamples{0}, unloadSamples{0};
     constexpr unsigned kLoaderSamples = 64;
@@ -356,7 +357,7 @@ namespace {
 
     template<bool Queue>
     std::int32_t ObserveFile(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
-        RE::hkbClipGenerator* clip, RE::BSSynchronizedClipGenerator* sync) {
+        RE::hkbClipGenerator* clip, void* sync) {
         auto& previous = Queue ? priorQueue : priorUnload;
         auto& counter = Queue ? queueSamples : unloadSamples;
         const auto original = previous.load(std::memory_order_acquire);
@@ -388,6 +389,9 @@ namespace {
         } catch (...) {}
         return result;
     }
+
+    static_assert(std::is_same_v<decltype(&ObserveFile<true>), FileFn>);
+    static_assert(std::is_same_v<decltype(&ObserveFile<false>), FileFn>);
 
     void InstallLoaderObserver() {
         if (!nativeEnabled) return;

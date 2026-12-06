@@ -34,3 +34,6 @@ Transactional binding-pool foundation with explicit reserved slots, independent 
 
 ## v0.3.7
 Native file-manager Queue/Unload passthrough hooks (slots 1/3) based on Animation Injector aac46ebc source; only known Injector-owned executable entries accepted, no synthetic loader creation, no direct engine allocation. Up to 64 samples per operation, preserves arguments and return value. Reads only scalar fields available in OAR dummy objects, no post-Unload clip reads. Loader observer enabled in packaged INI for this test; missing key defaults off. Activation observer optional. CommonLib v3.7 lacks typed Queue/Unload ABI. Native backend still not connected to BindingPool: queue acceptance is not residency and unload return is not proof of zero references. No actual extended registration. Build/runtime unverified.
+
+## v0.3.8
+Build fix for MSVC C2664 in loader observer installation: use an opaque void* fourth argument for the synchronized generator, which is never dereferenced, preserving the four-argument Windows x64 ABI. Compile-time checks enforce both hook signatures match FileFn. Existing loader behavior and MO2 INI defaults unchanged. Build/runtime verification pending.
