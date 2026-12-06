@@ -1,3 +1,6 @@
 # Animation Limit Extender
 
 v0.1.2: experimental diagnostics only. Research target: 200,000 animations per Havok project, including Pandora-generated behavior. This number is NOT an active limit. No native patches or trampoline allocations. Dual flushed logs: SKSE log directory/AnimationLimitExtender.log and Data/SKSE/Plugins/AnimationLimitExtender.runtime.log (MO2 Overwrite or existing mod directory). Loose HKX inventory is not actual bindings; includes non-animation HKX and excludes BSA. Skyrim 1.6.1170 primary test runtime; other 1.6.x and 1.7.x untested. Next: inspect native binding sets, serialized indices, graph lifetimes, and OAR/Pandora interactions before implementing remapping.
+
+## v0.2.0
+Experimental read-only native graph diagnostics for 1.6.1170 only, queued after load/new game. Reports player graph project names, animationNames array size/capacity, and setup binding slot array size/capacity. Does not count non-null bindings or every loaded creature project. Native reads are untested in game; disable plugin if unstable. No engine limit changes. 200,000 remains a research target.

@@ -1,5 +1,11 @@
 #include <SKSE/SKSE.h>
 #include <SKSE/Logger.h>
+#include <RE/Skyrim.h>
+#include <RE/H/hkbCharacterSetup.h>
+#include <RE/H/hkbCharacterData.h>
+#include <RE/H/hkbCharacterStringData.h>
+#include <RE/H/hkbAnimationBindingSet.h>
+#include <RE/H/hkbAssetBundleStringData.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -11,6 +17,7 @@
 namespace fs = std::filesystem;
 namespace {
     constexpr std::uint32_t kResearchTarget = 200000;
+    bool nativeEnabled = false;
     std::ofstream primaryLog;
     std::ofstream secondaryLog;
     std::mutex logMutex;
@@ -27,7 +34,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.1.2 - diagnostics only");
+        Log("AnimationLimitExtender 0.2.0 - diagnostics only");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -55,11 +62,55 @@ namespace {
         Log("Inventory only: includes behavior and other HKX files; not binding counts; BSA excluded; no limit changes.");
     }
 
+    template <class A>
+    std::string ArrayInfo(const A& array) {
+        const auto size = array.size();
+        const auto cap = array.capacity();
+        if (size < 0 || cap < size || (size > 0 && !array.data()))
+            return "invalid array metadata";
+        return "size=" + std::to_string(size) + ", capacity=" + std::to_string(cap);
+    }
+
+    void InspectPlayerGraphs() {
+        if (!nativeEnabled) return;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) { Log("Native: player unavailable"); return; }
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+        if (!player->GetAnimationGraphManager(manager) || !manager) {
+            Log("Native: graph manager unavailable"); return;
+        }
+        // Copy only scalar metadata under the manager update lock.
+        // No mutation, no binding dereference, no persistent engine pointers.
+        std::vector<std::string> lines;
+        {
+            RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
+            lines.push_back("Native player graph count: " + std::to_string(manager->graphs.size()));
+            for (const auto& graph : manager->graphs) {
+                if (!graph) continue;
+                const auto* setup = graph->characterInstance.setup.get();
+                std::string name = graph->projectName.c_str();
+                lines.push_back("Native project: " + name);
+                if (!setup) { lines.push_back("  setup unavailable"); continue; }
+                const auto* data = setup->data.get();
+                const auto* strings = data ? data->stringData.get() : nullptr;
+                const auto* bindings = setup->animationBindingSet.get();
+                lines.push_back(strings ? "  animationNames: " + ArrayInfo(strings->animationNames) : "  animationNames unavailable");
+                lines.push_back(bindings ? "  setup binding slots: " + ArrayInfo(bindings->bindings) : "  setup binding set unavailable");
+                lines.push_back(std::string("  character binding variant: ") +
+                    (graph->characterInstance.animationBindingSet.get() == bindings ? "same as setup" : "different or unavailable"));
+            }
+        }
+        for (const auto& line : lines) Log(line);
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) Scan();
+            if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+            }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
 }
@@ -74,6 +125,8 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
         if (version[0] != 1 || (version[1] != 6 && version[1] != 7)) {
             Log("Unsupported runtime family"); return false;
         }
+        nativeEnabled = version == REL::Version{1,6,1170,0};
+        Log(std::string("Native graph diagnostics: ") + (nativeEnabled ? "enabled (experimental)" : "disabled for unvalidated runtime"));
         const auto* messaging = SKSE::GetMessagingInterface();
         const bool registered = messaging && messaging->RegisterListener(OnMessage);
         Log(std::string("Listener registered: ") + (registered ? "yes" : "no"));
