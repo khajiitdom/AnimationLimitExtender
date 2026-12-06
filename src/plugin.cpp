@@ -12,6 +12,16 @@
 #include <algorithm>
 #include <cctype>
 #include <mutex>
+#include <array>
+#include <iomanip>
+#include <sstream>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
 
 namespace fs = std::filesystem;
 namespace {
@@ -33,7 +43,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.1 - diagnostics only");
+        Log("AnimationLimitExtender 0.3.2 - diagnostics only");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -120,11 +130,64 @@ namespace {
         for (const auto& line : lines) Log(line);
     }
 
+    // Read only bounded instruction windows from known animation functions.
+    // No executable writes, trampolines, or calls to these target functions.
+    void SnapshotNativeCode(const char* phase) {
+        if (!nativeEnabled) return;
+        struct Target { std::uint64_t id; const char* name; };
+        constexpr Target targets[] = {
+            {59252, "hkbClipGenerator::Activate"},
+            {63850, "post animation load (OAR reference)"},
+            {63559, "BShkbAnimationGraph related"},
+            {63600, "GetHashedAnimFromAnimIndex"},
+            {63942, "CreateSynchronizedClipBindings"},
+            {63332, "hkbCharacter related"},
+            {63058, "BSSynchronizedClipGenerator related"}
+        };
+        const auto base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+        Log(std::string("Native code snapshot: ") + phase);
+        for (const auto& target : targets) {
+            const REL::Relocation<std::uintptr_t> function{REL::ID(target.id)};
+            const auto address = function.address();
+            if (!base || address < base) {
+                Log(std::string("  Invalid address: ") + target.name);
+                continue;
+            }
+            std::ostringstream header;
+            header << target.name << " ID=" << target.id << " RVA=0x" << std::hex << address - base;
+            Log(header.str());
+            constexpr std::size_t window = 0x400;
+            std::array<unsigned char, 16> bytes{};
+            for (std::size_t offset = 0; offset < window; offset += bytes.size()) {
+                const auto at = address + offset;
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!::VirtualQuery(reinterpret_cast<const void*>(at), &mbi, sizeof(mbi)) ||
+                    mbi.State != MEM_COMMIT || reinterpret_cast<std::uintptr_t>(mbi.AllocationBase) != base ||
+                    (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+                    !(mbi.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+                    Log("  Stopped: region is not readable executable image memory");
+                    break;
+                }
+                SIZE_T read = 0;
+                if (!::ReadProcessMemory(::GetCurrentProcess(), reinterpret_cast<const void*>(at), bytes.data(), bytes.size(), &read) || read != bytes.size()) {
+                    Log("  Stopped: instruction read failed");
+                    break;
+                }
+                std::ostringstream line;
+                line << "  +" << std::hex << std::setfill('0') << std::setw(4) << offset << ":";
+                for (auto byte : bytes) line << ' ' << std::setw(2) << static_cast<unsigned int>(byte);
+                Log(line.str());
+            }
+        }
+        Log("Native code snapshot complete");
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) Scan();
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }

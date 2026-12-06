@@ -16,3 +16,6 @@ Standalone 32-bit virtual catalogue foundation and CI tests for 200,000 IDs, pre
 
 ## v0.3.1
 Adds an engine-independent logical slot resolver simulation. Existing slots stay fixed; 634 hypothetical slots remain at the observed 64,900 baseline. The tests cycle 135,100 additional IDs through that pool, reject exhaustion, check reference counts and stale leases after slot reassignment. Caller must serialize access and release exactly once; the lease is not an ownership token against duplicate release. Native slot allocation, actual asset registration, binding loading/unloading, OAR integration, synchronized clips and engine lifetime hooks remain unimplemented. DLL stays diagnostic only. Do not change OAR limits. MO2 package retained.
+
+## v0.3.2
+Bounded read-only instruction snapshots of seven animation functions referenced by OAR (AE Address Library IDs), at SKSE PostLoad and DataLoaded, only on 1.6.1170. Reads are limited to committed readable executable memory in the main image, 0x400 bytes per target per phase. These windows are not verified function boundaries. Both phases can already contain third-party patches; neither is guaranteed pristine. No writes, hooks, or limit changes. Existing CI tests and MO2 packaging retained. Runtime and build validation pending.
