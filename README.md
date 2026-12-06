@@ -22,3 +22,6 @@ Bounded read-only instruction snapshots of seven animation functions referenced 
 
 ## v0.3.3
 Opt-in native activation observer on Skyrim 1.6.1170 only. EnableActivationObserver=1 in Data/SKSE/Plugins/AnimationLimitExtender.ini enables a guarded vtable slot 4 chain after DataLoaded; only accepts previous native Activate or an executable entry in OAR DLL. Captures up to 48 before/after samples with bounds-checked binding metadata and calls the previous function unchanged. No animation indices or bindings are modified; no trampoline. This is a native observation hook, NOT a working remapper. OStim compatibility issue deferred; disable the observer if unstable. CI checks binary marker/version and packages SHA256/commit info; stable MO2 artifact and meta.ini retained. Build and runtime pending.
+
+## v0.3.4
+When activation hook ownership is unknown, report memory region, image owner, first 32 bytes and first direct/indirect jump destination if readable. Unknown hooks remain untouched. No remapping or new executable writes. Observer remains opt-in. Build/runtime validation pending.

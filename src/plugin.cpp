@@ -13,6 +13,7 @@
 #include <cctype>
 #include <mutex>
 #include <atomic>
+#include <cstring>
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <array>
@@ -46,7 +47,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.3.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -259,7 +260,47 @@ namespace {
         const auto oar = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
         const bool isNative = previous == native.address();
         const bool isOAR = oar && mbi.AllocationBase == reinterpret_cast<void*>(oar);
-        if (!isNative && !isOAR) { Log("Activation observer: unknown previous hook; skipped"); return; }
+        if (!isNative && !isOAR) {
+            std::ostringstream details;
+            details << "Activation observer: unknown previous hook; skipped; entry=0x" << std::hex << previous
+                    << " allocationBase=0x" << reinterpret_cast<std::uintptr_t>(mbi.AllocationBase)
+                    << " regionType=0x" << mbi.Type << " protection=0x" << mbi.Protect;
+            Log(details.str());
+            wchar_t modulePath[32768]{};
+            if (mbi.Type == MEM_IMAGE && ::GetModuleFileNameW(reinterpret_cast<HMODULE>(mbi.AllocationBase), modulePath, 32768))
+                Log("Activation entry owner: " + fs::path(modulePath).filename().string());
+            else Log("Activation entry owner: not identified as loaded image");
+            std::array<unsigned char, 32> code{};
+            if (ReadValue(previous, code)) {
+                std::ostringstream bytes;
+                bytes << "Activation entry bytes:";
+                for (auto b : code) bytes << ' ' << std::hex << std::setfill('0') << std::setw(2) << static_cast<unsigned>(b);
+                Log(bytes.str());
+                std::uintptr_t destination = 0;
+                if (code[0] == 0xe9) {
+                    std::int32_t displacement{};
+                    std::memcpy(&displacement, code.data()+1, sizeof(displacement));
+                    destination = previous + 5 + static_cast<std::intptr_t>(displacement);
+                } else if (code[0] == 0xff && code[1] == 0x25) {
+                    std::int32_t displacement{};
+                    std::memcpy(&displacement, code.data()+2, sizeof(displacement));
+                    ReadValue(previous + 6 + static_cast<std::intptr_t>(displacement), destination);
+                }
+                if (destination) {
+                    MEMORY_BASIC_INFORMATION dest{};
+                    std::ostringstream target;
+                    target << "Activation entry first jump target=0x" << std::hex << destination;
+                    if (::VirtualQuery(reinterpret_cast<const void*>(destination), &dest, sizeof(dest))) {
+                        target << " allocationBase=0x" << reinterpret_cast<std::uintptr_t>(dest.AllocationBase);
+                        wchar_t owner[32768]{};
+                        if (dest.Type == MEM_IMAGE && ::GetModuleFileNameW(reinterpret_cast<HMODULE>(dest.AllocationBase), owner, 32768))
+                            target << " module=" << fs::path(owner).filename().string();
+                    }
+                    Log(target.str());
+                }
+            }
+            return;
+        }
         previousActivate.store(reinterpret_cast<ActivateFn>(previous), std::memory_order_release);
         DWORD protection = 0;
         auto* location = reinterpret_cast<void* volatile*>(cell);
