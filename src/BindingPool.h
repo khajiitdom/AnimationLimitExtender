@@ -1,5 +1,6 @@
 #pragma once
 #include "VirtualRegistry.h"
+#include "ReleaseEvidence.h"
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -22,6 +23,8 @@ public:
         virtual bool bind(Slot, Id) noexcept = 0;
         // true only after native unload, queued work and all references are cleared.
         virtual bool unbind(Slot, Id) noexcept = 0;
+        // Default denies reuse unless the owning backend can prove every fact.
+        virtual ReleaseEvidence releaseEvidence(Slot, Id) noexcept { return {}; }
     };
     struct Lease { std::uint64_t token; Id id; Slot slot; };
     BindingPool(Id fixed, const std::vector<Slot>& reserved, Backend& backend)
@@ -74,7 +77,7 @@ public:
         if (s.id != lease.id || s.slot != lease.slot || !s.refs) return false;
         leases_.erase(found);
         if (--s.refs != 0) return true;
-        if (!backend_.unbind(s.slot, *s.id)) {
+        if (!backend_.unbind(s.slot, *s.id) || !backend_.releaseEvidence(s.slot, *s.id).reusable()) {
             s.quarantined = true;
             return false;
         }

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstring>
 #include <type_traits>
+#include "ReleaseEvidence.h"
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -49,7 +50,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.9 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -355,50 +356,8 @@ namespace {
         return false;
     }
 
-    template<bool Queue>
-    std::int32_t ObserveFile(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
-        RE::hkbClipGenerator* clip, void* sync) {
-        auto& previous = Queue ? priorQueue : priorUnload;
-        auto& counter = Queue ? queueSamples : unloadSamples;
-        const auto original = previous.load(std::memory_order_acquire);
-        unsigned sample = 0;
-        if (!ReserveLoaderSample(counter, sample)) return original(self, ctx, clip, sync);
-        // OAR passes truncated synthetic context/clip objects. Read only the
-        // first character pointer and scalar fields known present in its dummy.
-        // Never read a vtable or animationControl from an arbitrary loader clip.
-        std::uintptr_t character = 0;
-        std::uint16_t before = 0xffff, after = 0xffff;
-        std::uint64_t userBefore = 0, userAfter = 0;
-        const auto address = reinterpret_cast<std::uintptr_t>(clip);
-        const bool hasCharacter = ReadValue(reinterpret_cast<std::uintptr_t>(&ctx), character);
-        const bool readBefore = clip && ReadValue(address + 0x70, before) && ReadValue(address + 0x30, userBefore);
-        const auto result = original(self, ctx, clip, sync);
-        // Do not touch the clip after an Unload: it may be retired by the chain.
-        bool readAfter = false;
-        if constexpr (Queue) {
-            readAfter = clip && ReadValue(address + 0x70, after) && ReadValue(address + 0x30, userAfter);
-        }
-        try {
-            std::ostringstream line;
-            line << "Native loader " << (Queue ? "Queue" : "Unload") << " sample " << sample
-                 << " result=" << result << " sync=" << (sync != nullptr);
-            if (hasCharacter) line << " character=0x" << std::hex << character << " clip=0x" << address << std::dec;
-            if (readBefore) line << " indexBefore=" << before << " userDataBefore=" << (userBefore != 0);
-            if (readAfter) line << " indexAfter=" << after << " userDataAfter=" << (userAfter != 0);
-            Log(line.str());
-        } catch (...) {}
-        return result;
-    }
-
-    // Load returns bool, unlike Queue/Unload (int32_t). Preserve the ABI.
-    using LoadFn = bool (*)(RE::AnimationFileManagerSingleton*, const RE::hkbContext&,
-        RE::hkbClipGenerator*, void*);
-    std::atomic<LoadFn> priorLoad{nullptr};
-    std::atomic<unsigned> loadSamples{0};
-
-    // Numeric identities are observations only, never retained as owning pointers.
-    // Bounds and vtables checked before following any nested binding field.
-    std::string LoaderBindingSnapshot(std::uintptr_t character, std::uint16_t index) {
+    std::string LoaderBindingSnapshot(std::uintptr_t character, std::uint16_t index, ale::BindingObservation* evidence = nullptr) {
+        if (evidence) *evidence = {};
         std::uintptr_t set = 0, vt = 0, array = 0, slot = 0, binding = 0, animation = 0;
         std::int32_t count = 0;
         if (!character || index == 0xffff) return "unavailable";
@@ -420,15 +379,81 @@ namespace {
         out << " wrapper=0x" << std::hex << slot;
         const REL::Relocation<std::uintptr_t> wrapperType{RE::VTABLE_hkbAnimationBindingWithTriggers[0]};
         if (!ReadValue(slot, vt) || vt != wrapperType.address()) return out.str() + " wrapper type mismatch";
-        if (!ReadValue(slot + 0x10, binding) || !binding) return out.str() + " binding absent";
+        if (!ReadValue(slot + 0x10, binding)) return out.str() + " binding unreadable";
+        if (evidence) { evidence->set = set; evidence->wrapper = slot; evidence->binding = binding; }
+        if (!binding) { if (evidence) evidence->state = ale::Residency::absent; return out.str() + " binding absent"; }
         out << " binding=0x" << binding;
         const REL::Relocation<std::uintptr_t> bindingType{RE::VTABLE_hkaAnimationBinding[0]};
         if (!ReadValue(binding, vt) || vt != bindingType.address()) return out.str() + " binding type mismatch";
         if (!ReadValue(binding + 0x18, animation)) return out.str() + " animation unreadable";
+        if (evidence) { evidence->animation = animation; evidence->state = animation ? ale::Residency::resident : ale::Residency::partial; }
         out << " animation=0x" << animation;
         return out.str();
     }
 
+    template<bool Queue>
+    std::int32_t ObserveFile(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
+        RE::hkbClipGenerator* clip, void* sync) {
+        auto& previous = Queue ? priorQueue : priorUnload;
+        auto& counter = Queue ? queueSamples : unloadSamples;
+        const auto original = previous.load(std::memory_order_acquire);
+        unsigned sample = 0;
+        if (!ReserveLoaderSample(counter, sample)) return original(self, ctx, clip, sync);
+        // OAR passes truncated synthetic context/clip objects. Read only the
+        // first character pointer and scalar fields known present in its dummy.
+        // Never read a vtable or animationControl from an arbitrary loader clip.
+        std::uintptr_t character = 0;
+        std::uint16_t before = 0xffff, after = 0xffff;
+        std::uint64_t userBefore = 0, userAfter = 0;
+        const auto address = reinterpret_cast<std::uintptr_t>(clip);
+        const bool hasCharacter = ReadValue(reinterpret_cast<std::uintptr_t>(&ctx), character);
+        const bool readBefore = clip && ReadValue(address + 0x70, before) && ReadValue(address + 0x30, userBefore);
+        ale::BindingObservation releaseBefore{}, releaseAfter{};
+        std::string releaseBeforeText, releaseAfterText;
+        if constexpr (!Queue) {
+            if (!sync && hasCharacter && readBefore) {
+                try { releaseBeforeText = LoaderBindingSnapshot(character, before, &releaseBefore); } catch (...) {}
+            }
+        }
+        const auto result = original(self, ctx, clip, sync);
+        // Never read the clip or context after Unload. A bounded ReadProcessMemory
+        // snapshot of the previously observed character is best effort only;
+        // address reuse/races remain possible, so this never authorizes reuse.
+        if constexpr (!Queue) {
+            if (releaseBefore.set && releaseBefore.wrapper) {
+                try { releaseAfterText = LoaderBindingSnapshot(character, before, &releaseAfter); } catch (...) {}
+            }
+        }
+        // Do not touch the clip after an Unload: it may be retired by the chain.
+        bool readAfter = false;
+        if constexpr (Queue) {
+            readAfter = clip && ReadValue(address + 0x70, after) && ReadValue(address + 0x30, userAfter);
+        }
+        try {
+            std::ostringstream line;
+            line << "Native loader " << (Queue ? "Queue" : "Unload") << " sample " << sample
+                 << " result=" << result << " sync=" << (sync != nullptr);
+            if (hasCharacter) line << " character=0x" << std::hex << character << " clip=0x" << address << std::dec;
+            if (readBefore) line << " indexBefore=" << before << " userDataBefore=" << (userBefore != 0);
+            if (readAfter) line << " indexAfter=" << after << " userDataAfter=" << (userAfter != 0);
+            if constexpr (!Queue) {
+                line << " before={" << releaseBeforeText << "} after={" << releaseAfterText << "}"
+                     << " transition=" << ale::describe(ale::compare(releaseBefore, releaseAfter))
+                     << " reuseAuthorized=no";
+            }
+            Log(line.str());
+        } catch (...) {}
+        return result;
+    }
+
+    // Load returns bool, unlike Queue/Unload (int32_t). Preserve the ABI.
+    using LoadFn = bool (*)(RE::AnimationFileManagerSingleton*, const RE::hkbContext&,
+        RE::hkbClipGenerator*, void*);
+    std::atomic<LoadFn> priorLoad{nullptr};
+    std::atomic<unsigned> loadSamples{0};
+
+    // Numeric identities are observations only, never retained as owning pointers.
+    // Bounds and vtables checked before following any nested binding field.
     bool ObserveLoad(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
         RE::hkbClipGenerator* clip, void* sync) {
         const auto original = priorLoad.load(std::memory_order_acquire);
