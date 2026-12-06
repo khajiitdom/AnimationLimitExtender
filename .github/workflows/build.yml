@@ -25,7 +25,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force package/SKSE/Plugins
           Copy-Item build/Release/AnimationLimitExtender.dll package/SKSE/Plugins/
+          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
+          $version = $manifest.'version-string'
+          @('[General]', 'modid=0', "version=$version", 'newestVersion=', 'category=""', 'installationFile=Animation Limit Extender.zip', 'repository=') | Set-Content package/meta.ini -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: AnimationLimitExtender
+          name: Animation Limit Extender
           path: package/

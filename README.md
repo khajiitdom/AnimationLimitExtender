@@ -7,3 +7,6 @@ Experimental read-only native graph diagnostics for 1.6.1170 only, queued after 
 
 ## v0.2.1
 Read-only inspection of character binding variant only if its vtable matches hkbAnimationBindingSet exactly; report slot count and non-null pointer count (not active clips). Also report nested asset name entries. No native changes. Native reads remain experimental and require runtime testing.
+
+## v0.2.2
+Remove invalid nested asset reads (observed impossible counts on 1.6.1170). Report slot headroom against the 65,534 reference ceiling. MO2 artifact name is Animation Limit Extender, with generated meta.ini using the manifest version. No native limit changes.
