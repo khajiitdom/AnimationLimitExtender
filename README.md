@@ -25,3 +25,6 @@ Opt-in native activation observer on Skyrim 1.6.1170 only. EnableActivationObser
 
 ## v0.3.4
 When activation hook ownership is unknown, report memory region, image owner, first 32 bytes and first direct/indirect jump destination if readable. Unknown hooks remain untouched. No remapping or new executable writes. Observer remains opt-in. Build/runtime validation pending.
+
+## v0.3.5
+Allow opt-in activation observer to chain the existing AnimationInjector.dll vfunc 4 entry on AE 1.6.1170, preserving the previously installed function and all arguments. Source audit: skypia0147-dev/Animation-Injector aac46ebc11e65840c3dac482129f66c4cad0ae0e, src/core/ClipHooks.cpp, Activate::thunk and Install. Module ownership is checked at runtime, but exact installed Injector build and downstream chain are not yet independently verified. Unknown owners still skipped. Saturating sample reservation avoids unbounded counter increments; log current top-level slot after loading a game. No native index or binding changes. Observer remains opt-in. Build/runtime pending.

@@ -47,7 +47,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.3.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -227,7 +227,9 @@ namespace {
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
         // Installed only after the previous function has been published.
-        const auto sample = activationSamples.fetch_add(1, std::memory_order_relaxed);
+        auto sample = activationSamples.load(std::memory_order_relaxed);
+        while (sample < kSampleLimit &&
+               !activationSamples.compare_exchange_weak(sample, sample + 1, std::memory_order_relaxed)) {}
         if (sample >= kSampleLimit) { original(clip, context); return; }
         std::string before;
         try { before = ObserveBinding(clip, context); } catch (...) {}
@@ -259,8 +261,13 @@ namespace {
         const REL::Relocation<std::uintptr_t> native{REL::ID(59252)};
         const auto oar = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
         const bool isNative = previous == native.address();
-        const bool isOAR = oar && mbi.AllocationBase == reinterpret_cast<void*>(oar);
-        if (!isNative && !isOAR) {
+        const bool isOAR = oar && mbi.Type == MEM_IMAGE && mbi.AllocationBase == reinterpret_cast<void*>(oar);
+        // Animation Injector ClipHooks.cpp (aac46ebc): Activate::thunk has the
+        // same signature and saves/calls the prior hkbClipGenerator vfunc 4.
+        const auto injector = ::GetModuleHandleW(L"AnimationInjector.dll");
+        const bool isInjector = injector && mbi.Type == MEM_IMAGE &&
+            mbi.AllocationBase == reinterpret_cast<void*>(injector);
+        if (!isNative && !isOAR && !isInjector) {
             std::ostringstream details;
             details << "Activation observer: unknown previous hook; skipped; entry=0x" << std::hex << previous
                     << " allocationBase=0x" << reinterpret_cast<std::uintptr_t>(mbi.AllocationBase)
@@ -314,9 +321,19 @@ namespace {
         if (observed != reinterpret_cast<void*>(previous)) {
             Log("Activation observer: entry changed during install; skipped");
         } else {
-            Log(std::string("Activation observer: installed; chained to ") + (isOAR ? "OAR" : "native"));
+            Log(std::string("Activation observer: installed; chained to ") + (isInjector ? "AnimationInjector" : (isOAR ? "OAR" : "native")));
         }
         if (!restored) Log("Activation observer: WARNING page protection restore failed");
+    }
+
+    void VerifyActivationObserver() {
+        if (!nativeEnabled || !previousActivate.load(std::memory_order_acquire)) return;
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
+        std::uintptr_t current = 0;
+        if (ReadValue(table.address() + 4 * sizeof(std::uintptr_t), current))
+            Log(std::string("Activation observer top-level slot: ") +
+                (current == reinterpret_cast<std::uintptr_t>(&ActivationObserver) ? "ALE" : "another entry") +
+                "; samples reserved=" + std::to_string(activationSamples.load(std::memory_order_relaxed)));
     }
 
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
@@ -326,7 +343,7 @@ namespace {
             if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
