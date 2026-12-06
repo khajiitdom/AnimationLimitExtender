@@ -28,3 +28,6 @@ When activation hook ownership is unknown, report memory region, image owner, fi
 
 ## v0.3.5
 Allow opt-in activation observer to chain the existing AnimationInjector.dll vfunc 4 entry on AE 1.6.1170, preserving the previously installed function and all arguments. Source audit: skypia0147-dev/Animation-Injector aac46ebc11e65840c3dac482129f66c4cad0ae0e, src/core/ClipHooks.cpp, Activate::thunk and Install. Module ownership is checked at runtime, but exact installed Injector build and downstream chain are not yet independently verified. Unknown owners still skipped. Saturating sample reservation avoids unbounded counter increments; log current top-level slot after loading a game. No native index or binding changes. Observer remains opt-in. Build/runtime pending.
+
+## v0.3.6
+Transactional binding-pool foundation with explicit reserved slots, independent lease tokens, backend bind/unbind contract and quarantine on uncertain native state. Tests exercise fake backend only; no Havok adapter exists and no native allocation or remapping is enabled. The DLL retains v0.3.5 behavior with updated version; no new game test required. Native loader integration needs verified registration, unload/queue completion and per-binding-set lifetime, plus OAR/Injector/Pandora coordination. Never infer free slots from 65534 minus array size.
