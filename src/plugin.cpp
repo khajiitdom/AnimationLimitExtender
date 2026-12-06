@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <cctype>
 #include <mutex>
+#include <atomic>
+#include <RE/H/hkbClipGenerator.h>
+#include <RE/H/hkbContext.h>
 #include <array>
 #include <iomanip>
 #include <sstream>
@@ -43,7 +46,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.3.2 - diagnostics only");
+        Log("AnimationLimitExtender 0.3.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -182,12 +185,105 @@ namespace {
         Log("Native code snapshot complete");
     }
 
+    // Observe native binding lookup on actual clip activation. Never mutate a clip or binding.
+    using ActivateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&);
+    std::atomic<ActivateFn> previousActivate{nullptr};
+    std::atomic<unsigned> activationSamples{0};
+    constexpr unsigned kSampleLimit = 48;
+
+    template <class T>
+    bool ReadValue(std::uintptr_t address, T& out) noexcept {
+        SIZE_T n = 0;
+        return address && ::ReadProcessMemory(::GetCurrentProcess(),
+            reinterpret_cast<const void*>(address), &out, sizeof(out), &n) && n == sizeof(out);
+    }
+
+    std::string ObserveBinding(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
+        std::uint16_t index = 0xffff;
+        if (!clip || !ReadValue(reinterpret_cast<std::uintptr_t>(clip) + 0x70, index))
+            return "clip index unreadable";
+        std::string result = "index=" + std::to_string(index);
+        if (index == 0xffff) return result + " invalid sentinel";
+        if (!context.character) return result + " character unavailable";
+        std::uintptr_t set = 0, vtable = 0, array = 0;
+        std::int32_t count = 0;
+        const auto character = reinterpret_cast<std::uintptr_t>(context.character);
+        if (!ReadValue(character + 0x68, set) || !set || !ReadValue(set, vtable))
+            return result + " character binding unavailable";
+        const REL::Relocation<std::uintptr_t> expected{RE::hkbAnimationBindingSet::VTABLE[0]};
+        if (vtable != expected.address()) return result + " unrecognized binding type";
+        if (!ReadValue(set + 0x10, array) || !ReadValue(set + 0x18, count) ||
+            count < 0 || count > 2000000 || (count && !array))
+            return result + " invalid binding array";
+        result += " slots=" + std::to_string(count);
+        if (index >= count) return result + " out of bounds";
+        std::uintptr_t binding = 0;
+        if (!ReadValue(array + static_cast<std::uintptr_t>(index) * 8, binding))
+            return result + " slot unreadable";
+        return result + (binding ? " slot non-null" : " slot null");
+    }
+
+    void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
+        const auto original = previousActivate.load(std::memory_order_acquire);
+        // Installed only after the previous function has been published.
+        const auto sample = activationSamples.fetch_add(1, std::memory_order_relaxed);
+        if (sample >= kSampleLimit) { original(clip, context); return; }
+        std::string before;
+        try { before = ObserveBinding(clip, context); } catch (...) {}
+        original(clip, context);
+        try {
+            Log("Activate sample " + std::to_string(sample) + ": before={" + before +
+                "} after={" + ObserveBinding(clip, context) + "}");
+        } catch (...) {}
+    }
+
+    void InstallActivationObserver() {
+        if (!nativeEnabled) return;
+        const auto ini = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        if (::GetPrivateProfileIntW(L"Experimental", L"EnableActivationObserver", 0, ini.c_str()) != 1) {
+            Log("Activation observer: disabled by configuration");
+            return;
+        }
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
+        const auto cell = table.address() + 4 * sizeof(std::uintptr_t);
+        std::uintptr_t previous = 0;
+        if (!ReadValue(cell, previous) || !previous) { Log("Activation observer: unreadable vtable entry"); return; }
+        if (previous == reinterpret_cast<std::uintptr_t>(&ActivationObserver)) return;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!::VirtualQuery(reinterpret_cast<const void*>(previous), &mbi, sizeof(mbi)) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+            !(mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            Log("Activation observer: previous entry not executable"); return;
+        }
+        const REL::Relocation<std::uintptr_t> native{REL::ID(59252)};
+        const auto oar = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+        const bool isNative = previous == native.address();
+        const bool isOAR = oar && mbi.AllocationBase == reinterpret_cast<void*>(oar);
+        if (!isNative && !isOAR) { Log("Activation observer: unknown previous hook; skipped"); return; }
+        previousActivate.store(reinterpret_cast<ActivateFn>(previous), std::memory_order_release);
+        DWORD protection = 0;
+        auto* location = reinterpret_cast<void* volatile*>(cell);
+        if (!::VirtualProtect(reinterpret_cast<void*>(cell), sizeof(void*), PAGE_READWRITE, &protection)) {
+            Log("Activation observer: vtable protection change failed"); return;
+        }
+        auto* observed = ::InterlockedCompareExchangePointer(location,
+            reinterpret_cast<void*>(&ActivationObserver), reinterpret_cast<void*>(previous));
+        DWORD ignored = 0;
+        const bool restored = ::VirtualProtect(reinterpret_cast<void*>(cell), sizeof(void*), protection, &ignored) != 0;
+        if (observed != reinterpret_cast<void*>(previous)) {
+            Log("Activation observer: entry changed during install; skipped");
+        } else {
+            Log(std::string("Activation observer: installed; chained to ") + (isOAR ? "OAR" : "native"));
+        }
+        if (!restored) Log("Activation observer: WARNING page protection restore failed");
+    }
+
     void OnMessage(SKSE::MessagingInterface::Message* msg) {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }

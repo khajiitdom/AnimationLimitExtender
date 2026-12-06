@@ -19,3 +19,6 @@ Adds an engine-independent logical slot resolver simulation. Existing slots stay
 
 ## v0.3.2
 Bounded read-only instruction snapshots of seven animation functions referenced by OAR (AE Address Library IDs), at SKSE PostLoad and DataLoaded, only on 1.6.1170. Reads are limited to committed readable executable memory in the main image, 0x400 bytes per target per phase. These windows are not verified function boundaries. Both phases can already contain third-party patches; neither is guaranteed pristine. No writes, hooks, or limit changes. Existing CI tests and MO2 packaging retained. Runtime and build validation pending.
+
+## v0.3.3
+Opt-in native activation observer on Skyrim 1.6.1170 only. EnableActivationObserver=1 in Data/SKSE/Plugins/AnimationLimitExtender.ini enables a guarded vtable slot 4 chain after DataLoaded; only accepts previous native Activate or an executable entry in OAR DLL. Captures up to 48 before/after samples with bounds-checked binding metadata and calls the previous function unchanged. No animation indices or bindings are modified; no trampoline. This is a native observation hook, NOT a working remapper. OStim compatibility issue deferred; disable the observer if unstable. CI checks binary marker/version and packages SHA256/commit info; stable MO2 artifact and meta.ini retained. Build and runtime pending.

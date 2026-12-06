@@ -29,6 +29,11 @@ jobs:
           Copy-Item build/Release/AnimationLimitExtender.dll package/SKSE/Plugins/
           $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
           $version = $manifest.'version-string'
+          $dll = 'package/SKSE/Plugins/AnimationLimitExtender.dll'
+          $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes((Resolve-Path $dll).Path))
+          if (!$binary.Contains("AnimationLimitExtender $version - experimental activation observer") -or !$binary.Contains('Activation observer: installed; chained to ')) { throw 'DLL build identity mismatch' }
+          @('[Experimental]', 'EnableActivationObserver=0') | Set-Content package/SKSE/Plugins/AnimationLimitExtender.ini -Encoding ascii
+          @("commit=$env:GITHUB_SHA", "version=$version", "dllSha256=$((Get-FileHash $dll -Algorithm SHA256).Hash)") | Set-Content package/build-info.txt -Encoding ascii
           @('[General]', 'modid=0', "version=$version", 'newestVersion=', 'category=""', 'installationFile=Animation Limit Extender.zip', 'repository=') | Set-Content package/meta.ini -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
