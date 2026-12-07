@@ -9,7 +9,7 @@ namespace ale {
 class ExtendedIndexTable {
 public:
     using Id=std::uint32_t;
-    static constexpr Id limit=200000, nativeCount=65534;
+    static constexpr Id limit=1000000, nativeCount=65534;
     struct Entry {
         std::uintptr_t wrapper=0, binding=0, animation=0;
         bool operator==(const Entry&) const = default;

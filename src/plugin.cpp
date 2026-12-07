@@ -55,7 +55,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.0 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.1 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -210,6 +210,42 @@ namespace {
             }
         }
         Log("Native code snapshot complete");
+    }
+
+    void AuditNativeIndexSites(const char* phase) {
+        if (!nativeEnabled) return;
+        struct Site { std::uint64_t id; std::size_t offset; const char* purpose;
+            std::array<unsigned char,5> bytes; std::size_t length; };
+        constexpr Site sites[]={
+            {59252,0xe6,"clip invalid sentinel",{0x66,0x83,0x7b,0x70,0xff},5},
+            {59252,0x160,"clip index read",{0x0f,0xb7,0x4b,0x70,0},4},
+            {59252,0x175,"clip index narrowing",{0x48,0x0f,0xb7,0xc9,0},4},
+            {63600,0x0c,"hash lookup index narrowing",{0x0f,0xb7,0xc2,0,0},3},
+            {63559,0x3c,"graph index narrowing",{0x0f,0xb7,0xc2,0,0},3},
+            {63559,0x21a,"sync index read",{0x41,0x0f,0xb7,0x87,0x28},5},
+            {63942,0x14e,"sync clip index read",{0x0f,0xb7,0x40,0x70,0},4},
+            {63332,0x47,"paired clip index read",{0x44,0x0f,0xb7,0x40,0x70},5},
+            {63332,0x17a,"sync cleanup index read",{0x0f,0xb7,0x8a,0x28,0x01},5}
+        };
+        unsigned matches=0;
+        for (const auto& site:sites) {
+            const REL::Relocation<std::uintptr_t> fn{REL::ID(site.id)};
+            std::array<unsigned char,5> actual{};
+            SIZE_T n=0;
+            const auto at=fn.address()+site.offset;
+            const bool readable=::ReadProcessMemory(::GetCurrentProcess(),
+                reinterpret_cast<const void*>(at),actual.data(),site.length,&n) && n==site.length;
+            const bool match=readable && std::equal(actual.begin(),actual.begin()+site.length,site.bytes.begin());
+            matches+=match?1:0;
+            std::ostringstream line;
+            line<<"Sidecar native audit "<<phase<<" ID="<<site.id<<" +0x"<<std::hex<<site.offset
+                <<" "<<site.purpose<<" "<<(match?"MATCH":readable?"CHANGED/UNKNOWN":"UNREADABLE")<<" bytes=";
+            if (readable) for (std::size_t j=0;j<site.length;++j)
+                line<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(actual[j])<<" ";
+            Log(line.str());
+        }
+        Log("Sidecar native audit: "+std::string(phase)+" "+std::to_string(matches)+"/"+
+            std::to_string(std::size(sites))+" reference byte anchors matched; read-only, not complete coverage");
     }
 
     // Observe native binding lookup on actual clip activation. Never mutate a clip or binding.
@@ -428,7 +464,7 @@ namespace {
             return;
         }
         using Table=ale::ExtendedIndexTable;
-        Table table(Table::limit);
+        Table table(200000);
         const Table::Entry lo{low.wrapper,low.binding,low.animation};
         const Table::Entry hi{high.wrapper,high.binding,high.animation};
         const bool valid=table.put(0,lo) && table.put(65536,hi) &&
@@ -1142,9 +1178,9 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);

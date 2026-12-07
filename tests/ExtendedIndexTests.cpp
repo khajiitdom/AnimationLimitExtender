@@ -6,11 +6,11 @@ int main() {
     const T::Entry low{1,2,3}, high{4,5,6};
     if (!table.put(0,low) || !table.put(65536,high) ||
         table.lookup(0)!=low || table.lookup(65536)!=high ||
-        table.lookup(65535) || table.lookup(200000) ||
-        table.put(65536,low) || table.put(200000,high) ||
+        table.lookup(65535) || table.lookup(T::limit) ||
+        table.put(65536,low) || table.put(T::limit,high) ||
         !T::nativeIndex(65533) || T::nativeIndex(65534) ||
         T::nativeIndex(65535) || T::nativeIndex(65536)) return 1;
-    if (!table.put(199999,high) || table.lookup(199999)!=high) return 2;
+    if (!table.put(T::limit-1,high) || table.lookup(T::limit-1)!=high) return 2;
     // Dense stress test, no 16-bit conversion or aliasing.
     T dense(T::limit);
     for (T::Id i=0;i<T::limit;++i)
@@ -19,5 +19,5 @@ int main() {
         const auto e=dense.lookup(i);
         if (!e || e->wrapper!=static_cast<std::uintptr_t>(i)+1) return 4;
     }
-    std::cout<<"ExtendedIndexTests: 200000 independent entries verified\n";
+    std::cout<<"ExtendedIndexTests: 1000000 independent entries verified\n";
 }
