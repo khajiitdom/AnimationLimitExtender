@@ -54,7 +54,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.5.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.5.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -98,6 +98,10 @@ namespace {
     unsigned nextLiveProbe=0;
     unsigned activeLiveProbe=0;
     bool liveSuiteStarted=false;
+    enum class LivePhase { waiting, running, completed, failed };
+    LivePhase livePhase=LivePhase::waiting;
+    bool liveWaitingLogged=false;
+    std::atomic<bool> liveSuiteArmed{false};
     bool ReadSmallString(std::uintptr_t address, std::string& value);
     bool ExecutableInModule(std::uintptr_t address, HMODULE owner);
     void TryProbeLoad(bool usePandora);
@@ -527,7 +531,7 @@ namespace {
     bool probePending=false;
     unsigned probePolls=0;
     using ProbeClock=std::chrono::steady_clock;
-    ProbeClock::time_point probeDeadline{};
+    ProbeClock::time_point probeDeadline{}, liveReadyDeadline{};
     std::atomic<bool> probeRetryActive{false}, probeTaskQueued{false};
     std::atomic<std::uint64_t> nextProbeTick{0};
     std::uintptr_t probeLoaderAddress=0;
@@ -545,6 +549,7 @@ namespace {
         probeRetryActive.store(false,std::memory_order_release);
         probeWatching.store(false,std::memory_order_release);
         probePending=false;
+        if (livePhase==LivePhase::running) livePhase=LivePhase::failed;
     }
     // Release only the request submitted by this persistent dummy. A shared
     // native slot is never detached, overwritten, or marked reusable by ALE.
@@ -554,7 +559,7 @@ namespace {
             before.state!=ale::Residency::resident ||
             (CurrentProbeStorage().userData!=4 && CurrentProbeStorage().userData!=12)) {
             Log("Live probe: release guard rejected; retained");
-            return;
+            livePhase=LivePhase::failed; return;
         }
         const REL::Relocation<std::uintptr_t> singleton{REL::ID(407512)};
         const REL::Relocation<std::uintptr_t> expectedTable{RE::VTABLE_AnimationFileManagerSingleton[0]};
@@ -563,7 +568,7 @@ namespace {
             !ReadValue(address,table) || table!=expectedTable.address() ||
             !ReadValue(table+24,entry) ||
             !ExecutableInModule(entry,::GetModuleHandleW(L"AnimationInjector.dll"))) {
-            Log("Live probe: release loader identity changed; retained"); return;
+            Log("Live probe: release loader identity changed; retained"); livePhase=LivePhase::failed; return;
         }
         probeReleased=true;
         const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&CurrentProbeContext());
@@ -573,6 +578,7 @@ namespace {
             reinterpret_cast<RE::hkbClipGenerator*>(&CurrentProbeStorage()),nullptr);
         ale::BindingObservation after{};
         const auto desc=LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&after);
+        livePhase=(CurrentProbeStorage().userData==0 && after.set==probeSet && after.wrapper==probeWrapper && after.state!=ale::Residency::unknown)?LivePhase::completed:LivePhase::failed;
         Log("Live probe: Unload result="+std::to_string(result)+" userData="+
             std::to_string(priorState)+"->"+std::to_string(CurrentProbeStorage().userData)+
             " binding={"+desc+"}; shared slot never reusable by ALE");
@@ -581,7 +587,7 @@ namespace {
         if (!nativeEnabled) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",1,ini.c_str())!=1) return;
-        if (!previousActivate.load(std::memory_order_acquire)) { Log("Native queue probe: activation observer unavailable; skipped"); return; }
+        if (!previousActivate.load(std::memory_order_acquire)) return;
         const int originalCount=originalNameCount.load(std::memory_order_acquire);
         const int registeredCount=registeredNameCount.load(std::memory_order_acquire);
         if (originalCount<=0 || registeredCount<originalCount || registeredCount>65534) return;
@@ -638,7 +644,7 @@ namespace {
             };
             if (!(usePandora?choose(0,originalCount,true):choose(originalCount,registeredCount,false))) {
                 Log("Live probe: no eligible "+std::string(usePandora?"original/Pandora-table":"OAR replacement")+" animation; skipped");
-                return;
+                livePhase=LivePhase::failed; return;
             }
             probeName=name;
             verifiedProbeIndex.store(index,std::memory_order_release);
@@ -660,6 +666,9 @@ namespace {
                 !ExecutableInModule(unload,::GetModuleHandleW(L"AnimationInjector.dll"))) {
                 Log("Native queue probe: unknown loader chain; skipped"); return;
             }
+            livePhase=LivePhase::running;
+            liveSuiteStarted=true;
+            Log("Live probe suite: running "+std::string(usePandora?"original/Pandora-table":"OAR"));
             // Each source uses distinct process-lifetime dummy/context storage.
             // OAR's preloader submits an index-only dummy. Full-sized, aligned
             // persistent storage avoids dangling stack addresses; never invoke
@@ -691,9 +700,9 @@ namespace {
             if (afterQueue.set!=probeSet || afterQueue.wrapper!=probeWrapper ||
                 afterQueue.state==ale::Residency::unknown) {
                 Log("Native queue probe: identity or binding unreadable; retained; no reuse authorized");
-                return;
+                livePhase=LivePhase::failed; return;
             }
-            if (afterQueue.state==ale::Residency::resident) {
+            if (afterQueue.state==ale::Residency::resident && result==1 && CurrentProbeStorage().userData==4) {
                 Log("Native queue probe: resident after Queue; Load not necessary; no reuse authorized");
                 ReleaseLiveProbe(afterQueue);
                 return;
@@ -774,7 +783,7 @@ namespace {
             const auto desc=LoaderBindingSnapshot(probeCharacter,index,&observed);
             if (observed.set!=probeSet || observed.wrapper!=probeWrapper ||
                 observed.state==ale::Residency::unknown) break;
-            if (observed.state==ale::Residency::resident) {
+            if (observed.state==ale::Residency::resident && (CurrentProbeStorage().userData==4 || CurrentProbeStorage().userData==12)) {
                 Log("Native queue probe: resident on retry "+desc+"; no reuse authorized");
                 ReleaseLiveProbe(observed);
                 StopProbeRetry(); return;
@@ -806,7 +815,7 @@ namespace {
                     std::to_string(CurrentProbeStorage().userData)+" binding={"+afterText+"}");
             if (after.set!=probeSet || after.wrapper!=probeWrapper ||
                 after.state==ale::Residency::unknown) break;
-            if (after.state==ale::Residency::resident) {
+            if (after.state==ale::Residency::resident && (CurrentProbeStorage().userData==4 || CurrentProbeStorage().userData==12)) {
                 Log("Native queue probe: resident after retry "+afterText+"; no reuse authorized");
                 ReleaseLiveProbe(after);
                 StopProbeRetry(); return;
@@ -827,7 +836,7 @@ namespace {
     public:
         RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const*,
             RE::BSTEventSource<RE::InputEvent*>*) override {
-            if (!probeRetryActive.load(std::memory_order_acquire))
+            if (!liveSuiteArmed.load(std::memory_order_acquire))
                 return RE::BSEventNotifyControl::kContinue;
             const auto now=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 ProbeClock::now().time_since_epoch()).count());
@@ -839,7 +848,7 @@ namespace {
                 try {
                     tasks->AddTask([] {
                         try { PollProbeLoad(); RunLiveProbeSuite(); }
-                        catch (...) { StopProbeRetry(); }
+                        catch (...) { StopProbeRetry(); liveSuiteArmed.store(false,std::memory_order_release); Log("Live probe suite: exception; stopped"); }
                         probeTaskQueued.store(false,std::memory_order_release);
                     });
                 } catch (...) {
@@ -864,22 +873,42 @@ namespace {
     void ObserveProbeOnActivation(const RE::hkbContext&) {}
 
     void RunLiveProbeSuite() {
-        if (!nativeEnabled || nextLiveProbe>=2 || probePending) return;
+        if (!nativeEnabled || !liveSuiteArmed.load(std::memory_order_acquire) || probePending) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
-        if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",1,ini.c_str())!=1) return;
-        liveSuiteStarted=true;
+        if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",1,ini.c_str())!=1) {
+            liveSuiteArmed.store(false,std::memory_order_release); return;
+        }
         while (nextLiveProbe<2 && !probePending) {
-            activeLiveProbe=nextLiveProbe++;
+            if (livePhase==LivePhase::running) livePhase=LivePhase::failed;
+            if (livePhase==LivePhase::completed || livePhase==LivePhase::failed) {
+                Log("Live probe suite: "+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+
+                    (livePhase==LivePhase::completed?" completed (request released; shared slot not reusable)":" failed/inconclusive"));
+                ++nextLiveProbe;
+                livePhase=LivePhase::waiting;
+                liveWaitingLogged=false;
+                liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                continue;
+            }
+            activeLiveProbe=nextLiveProbe;
+            if (ProbeClock::now()>=liveReadyDeadline) {
+                Log("Live probe suite: readiness timeout");
+                livePhase=LivePhase::failed; continue;
+            }
+            if (!liveWaitingLogged) {
+                Log("Live probe suite: waiting for "+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+" graph");
+                liveWaitingLogged=true;
+            }
             probeOwnReference=false;
             probeReleased=false;
             probePolls=0;
             probeName.clear();
-            Log("Live probe suite: start "+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table"));
             TryProbeLoad(activeLiveProbe==1);
-            if (!probePending) Log("Live probe suite: phase ended; inspect result above");
+            if (livePhase==LivePhase::waiting || probePending) return;
         }
-        if (nextLiveProbe==2 && !probePending)
+        if (nextLiveProbe==2 && !probePending) {
+            liveSuiteArmed.store(false,std::memory_order_release);
             Log("Live probe suite: both phases ended; no slot reuse authorized");
+        }
     }
 
     void InstallLoaderObserver() {
@@ -1047,12 +1076,22 @@ namespace {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
-            if (msg->type == SKSE::MessagingInterface::kPreLoadGame) { StopProbeRetry(); if (liveSuiteStarted) nextLiveProbe=2; }
+            if (msg->type == SKSE::MessagingInterface::kPreLoadGame) {
+                liveSuiteArmed.store(false,std::memory_order_release);
+                StopProbeRetry();
+                if (liveSuiteStarted) nextLiveProbe=2;
+                else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; }
+            }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
+                if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
+                    liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                    nextProbeTick.store(0,std::memory_order_relaxed);
+                    liveSuiteArmed.store(true,std::memory_order_release);
+                }
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
