@@ -54,7 +54,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.9 - experimental activation observer");
+        Log("AnimationLimitExtender 0.5.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -92,7 +92,8 @@ namespace {
     }
 
     constexpr std::uint32_t kProbeVirtualId = 100000;
-    constexpr char kProbeName[] = R"(Animations\ALE\ReservationProbe.hkx)";
+    std::string probeName;
+    std::atomic<int> originalNameCount{0}, registeredNameCount{0};
     std::atomic<int> verifiedProbeIndex{-1};
     std::atomic<bool> probeLoadTestDone{false};
     bool ReadSmallString(std::uintptr_t address, std::string& value);
@@ -526,6 +527,8 @@ namespace {
     std::atomic<bool> probeRetryActive{false}, probeTaskQueued{false};
     std::atomic<std::uint64_t> nextProbeTick{0};
     std::uintptr_t probeLoaderAddress=0;
+    bool probeOwnReference=false;
+    bool probeReleased=false;
     struct alignas(16) QueueContextStorage {
         RE::hkbCharacter* character=nullptr;
         std::byte tail[sizeof(RE::hkbContext)-sizeof(RE::hkbCharacter*)]{};
@@ -538,13 +541,46 @@ namespace {
         probeWatching.store(false,std::memory_order_release);
         probePending=false;
     }
+    // Release only the request submitted by this persistent dummy. A shared
+    // native slot is never detached, overwritten, or marked reusable by ALE.
+    void ReleaseLiveProbe(const ale::BindingObservation& before) {
+        if (!probeOwnReference || probeReleased ||
+            before.set!=probeSet || before.wrapper!=probeWrapper ||
+            before.state!=ale::Residency::resident ||
+            (probeStorage.userData!=4 && probeStorage.userData!=12)) {
+            Log("Live probe: release guard rejected; retained");
+            return;
+        }
+        const REL::Relocation<std::uintptr_t> singleton{REL::ID(407512)};
+        const REL::Relocation<std::uintptr_t> expectedTable{RE::VTABLE_AnimationFileManagerSingleton[0]};
+        std::uintptr_t address=0,table=0,entry=0;
+        if (!ReadValue(singleton.address(),address) || address!=probeLoaderAddress ||
+            !ReadValue(address,table) || table!=expectedTable.address() ||
+            !ReadValue(table+24,entry) ||
+            !ExecutableInModule(entry,::GetModuleHandleW(L"AnimationInjector.dll"))) {
+            Log("Live probe: release loader identity changed; retained"); return;
+        }
+        probeReleased=true;
+        const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&probeContext);
+        const auto priorState=probeStorage.userData;
+        const auto result=reinterpret_cast<FileFn>(entry)(
+            reinterpret_cast<RE::AnimationFileManagerSingleton*>(address),ctx,
+            reinterpret_cast<RE::hkbClipGenerator*>(&probeStorage),nullptr);
+        ale::BindingObservation after{};
+        const auto desc=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&after);
+        Log("Live probe: Unload result="+std::to_string(result)+" userData="+
+            std::to_string(priorState)+"->"+std::to_string(probeStorage.userData)+
+            " binding={"+desc+"}; shared slot never reusable by ALE");
+    }
     void TryProbeLoad() {
         if (!nativeEnabled || probeLoadTestDone.load()) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",0,ini.c_str())!=1) return;
         if (!previousActivate.load(std::memory_order_acquire)) { Log("Native queue probe: activation observer unavailable; skipped"); return; }
-        const int index=verifiedProbeIndex.load(std::memory_order_acquire);
-        if (index<0 || index>=65534) return;
+        const int originalCount=originalNameCount.load(std::memory_order_acquire);
+        const int registeredCount=registeredNameCount.load(std::memory_order_acquire);
+        if (originalCount<=0 || registeredCount<originalCount || registeredCount>65534) return;
+        const bool usePandora=::GetPrivateProfileIntW(L"Experimental",L"ProbeOriginalAnimations",0,ini.c_str())==1;
         auto* player=RE::PlayerCharacter::GetSingleton();
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
         if (!player || !player->GetAnimationGraphManager(manager) || !manager) return;
@@ -556,28 +592,55 @@ namespace {
             auto* strings=data?data->stringData.get():nullptr;
             if (!strings) continue;
             const auto addr=reinterpret_cast<std::uintptr_t>(strings);
-            std::uintptr_t array=0,raw=0;
+            std::uintptr_t array=0;
             std::int32_t count=0;
-            std::string name;
             if (!ReadValue(addr+0x30,array) || !array ||
-                !ReadValue(addr+0x38,count) || count<=index || count>65534 ||
-                !ReadValue(array+8ULL*index,raw) || !raw ||
-                !ReadSmallString(raw & ~std::uintptr_t{1},name) ||
-                _stricmp(name.c_str(),kProbeName)!=0) {
-                Log("Virtual probe: live name identity mismatch; no mapping");
-                continue;
-            }
+                !ReadValue(addr+0x38,count) || count<registeredCount || count>65534) continue;
+            // The native registration callback captured the pre/post OAR
+            // boundaries. Pick an ordinary locomotion/idle HKX, not paired,
+            // synchronized, attack, or scene animations. No name-table writes.
+            int index=-1;
+            std::string name;
             ale::BindingObservation observation{};
-            const auto description=LoaderBindingSnapshot(reinterpret_cast<std::uintptr_t>(&graph->characterInstance),
-                static_cast<std::uint16_t>(index),&observation);
-            if (!observation.set || !observation.wrapper || observation.state==ale::Residency::unknown) {
-                Log("Virtual probe: live binding validation failed: "+description);
-                continue;
-            }
-            if (observation.state!=ale::Residency::absent) {
-                Log("Native queue probe: slot not initially absent; skipped");
+            const auto character=reinterpret_cast<std::uintptr_t>(&graph->characterInstance);
+            const auto choose=[&](int begin,int end,bool original) {
+                int fallback=-1;
+                std::string fallbackName;
+                ale::BindingObservation fallbackObservation{};
+                for (int i=begin;i<end;++i) {
+                    std::uintptr_t raw=0;
+                    std::string current;
+                    if (!ReadValue(array+8ULL*i,raw) || !raw ||
+                        !ReadSmallString(raw & ~std::uintptr_t{1},current)) continue;
+                    auto lower=current;
+                    std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+                    const auto slash=lower.find_last_of("/\\");
+                    const auto file=lower.substr(slash==std::string::npos?0:slash+1);
+                    if (file!="mt_idle.hkx" && file!="mt_walkforward.hkx" && file!="mt_runforward.hkx") continue;
+                    const bool replacement=lower.find("openanimationreplacer")!=std::string::npos ||
+                        lower.find("dynamicanimationreplacer")!=std::string::npos;
+                    if (original==replacement) continue;
+                    ale::BindingObservation candidate{};
+                    LoaderBindingSnapshot(character,static_cast<std::uint16_t>(i),&candidate);
+                    if (!candidate.set || !candidate.wrapper ||
+                        (candidate.state!=ale::Residency::absent && candidate.state!=ale::Residency::resident)) continue;
+                    if (candidate.state==ale::Residency::absent) {
+                        index=i; name=current; observation=candidate; return true;
+                    }
+                    if (fallback<0) { fallback=i; fallbackName=current; fallbackObservation=candidate; }
+                }
+                if (fallback>=0) { index=fallback; name=fallbackName; observation=fallbackObservation; return true; }
+                return false;
+            };
+            if (!(usePandora?choose(0,originalCount,true):choose(originalCount,registeredCount,false))) {
+                Log("Live probe: no eligible "+std::string(usePandora?"original/Pandora-table":"OAR replacement")+" animation; skipped");
                 return;
             }
+            probeName=name;
+            verifiedProbeIndex.store(index,std::memory_order_release);
+            Log("Live probe: source="+std::string(usePandora?"original/Pandora-table":"OAR replacement")+
+                " index="+std::to_string(index)+" path="+name+
+                " initial="+(observation.state==ale::Residency::resident?"resident":"absent"));
             // CommonLibSSE-NG newer header GetSingleton: RELOCATION_ID(520994,407512).
             // v3.7.0 lacks this accessor; resolve AE global and validate actual vtable.
             const REL::Relocation<std::uintptr_t> singleton{REL::ID(407512)};
@@ -613,6 +676,7 @@ namespace {
             probeWrapper=observation.wrapper;
             probeCharacter=reinterpret_cast<std::uintptr_t>(probeContext.character);
             probeLoaderAddress=loaderAddress;
+            probeOwnReference=(result==0 || result==1);
             // Queue=1 means a resident acquisition, not necessarily a newly
             // loaded file. Check the exact slot immediately rather than wait
             // for another activation (the observer may be buried in the chain).
@@ -627,6 +691,7 @@ namespace {
             }
             if (afterQueue.state==ale::Residency::resident) {
                 Log("Native queue probe: resident after Queue; Load not necessary; no reuse authorized");
+                ReleaseLiveProbe(afterQueue);
                 return;
             }
             // OAR FakeClipGenerator::Update calls Load only with userData==8
@@ -647,6 +712,7 @@ namespace {
                 if (afterLoad.set==probeSet && afterLoad.wrapper==probeWrapper &&
                     afterLoad.state==ale::Residency::resident && loaded) {
                     Log("Native queue probe: resident after Load; no reuse authorized");
+                    ReleaseLiveProbe(afterLoad);
                     return;
                 }
             } else {
@@ -698,13 +764,14 @@ namespace {
                 !ReadValue(addr+0x38,count) || count<=index || count>65534 ||
                 !ReadValue(array+8ULL*index,raw) || !raw ||
                 !ReadSmallString(raw & ~std::uintptr_t{1},name) ||
-                _stricmp(name.c_str(),kProbeName)!=0) break;
+                _stricmp(name.c_str(),probeName.c_str())!=0) break;
             ale::BindingObservation observed{};
             const auto desc=LoaderBindingSnapshot(probeCharacter,index,&observed);
             if (observed.set!=probeSet || observed.wrapper!=probeWrapper ||
                 observed.state==ale::Residency::unknown) break;
             if (observed.state==ale::Residency::resident) {
                 Log("Native queue probe: resident on retry "+desc+"; no reuse authorized");
+                ReleaseLiveProbe(observed);
                 StopProbeRetry(); return;
             }
             if (probeStorage.userData!=8) {
@@ -736,6 +803,7 @@ namespace {
                 after.state==ale::Residency::unknown) break;
             if (after.state==ale::Residency::resident) {
                 Log("Native queue probe: resident after retry "+afterText+"; no reuse authorized");
+                ReleaseLiveProbe(after);
                 StopProbeRetry(); return;
             }
             if (loaded || probeStorage.userData!=8) {
@@ -861,7 +929,7 @@ namespace {
     void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
         void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
         auto original = priorRegistration.load(std::memory_order_acquire);
-        int reserved = -1;
+        int before = 0;
         try {
             std::string project, directory;
             std::uintptr_t name = 0, vt = 0;
@@ -889,60 +957,29 @@ namespace {
             const bool targetPath=validPath && _stricmp(normalized.c_str(),R"(Actors\Character)")==0;
             if (targetProject && !targetPath) Log("Registration probe: DefaultFemale path guard rejected: "+normalized);
             if (targetProject && targetPath && set && !probeAttempted.exchange(true)) {
-                // Runtime layout uses hkStringPtr elements, as in OAR/Injector.
-                // The CommonLib v3.7 declared element type is different.
-                auto& names=*reinterpret_cast<RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
-                const auto n=names.size();
-                const auto cap=names.capacity();
-                Log("Registration probe: pre-OAR names="+std::to_string(n)+" capacity="+std::to_string(cap));
-                bool unique=true;
-                if (n<=0 || n>=60000 || cap<=n || !names.data()) unique=false;
-                if (unique) {
-                    for (int i=0;i<n;++i) {
-                        std::uintptr_t raw=0;
-                        std::string current;
-                        if (!ReadValue(reinterpret_cast<std::uintptr_t>(names.data())+8ULL*i,raw) ||
-                            !raw || !ReadSmallString(raw & ~std::uintptr_t{1},current)) {
-                            Log("Registration probe: unreadable existing name index="+std::to_string(i));
-                            unique=false; break;
-                        }
-                        if (_stricmp(current.c_str(),kProbeName)==0) {Log("Registration probe: name already registered"); unique=false; break;}
-                    }
-                }
-                if (unique) {
-                    // Constructor ID used by Animation Injector NodeFactory::MakeString.
-                    using Ctor=void (*)(RE::hkStringPtr*,const char*);
-                    const REL::Relocation<Ctor> ctor{REL::ID(57231)};
-                    auto* cell=names.data()+n;
-                    std::memset(cell,0,sizeof(RE::hkStringPtr));
-                    ctor(cell,kProbeName);
-                    if (cell->c_str() && _stricmp(cell->c_str(),kProbeName)==0) {
-                        names._size=n+1;
-                        reserved=n;
-                        Log("Registration probe: appended name index="+std::to_string(n));
-                    } else Log("Registration probe: string construction failed");
-                } else Log("Registration probe: name table guard rejected reservation");
+                const auto& names=*reinterpret_cast<const RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
+                if (names.data() && names.size()>0 && names.size()<65534)
+                    before=names.size();
             }
         } catch (...) {}
-        // OAR must still run: it calculates synchronized offset after our append.
         original(strings,set,loader,graph,path,annotations);
-        if (reserved>=0) {
+        if (before>0) {
             try {
-                std::uintptr_t vt=0, array=0, wrapper=0, wvt=0;
+                const auto addr=reinterpret_cast<std::uintptr_t>(strings);
+                const auto& names=*reinterpret_cast<const RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
+                std::uintptr_t vt=0;
                 std::int32_t count=0;
                 const auto a=reinterpret_cast<std::uintptr_t>(set);
                 const REL::Relocation<std::uintptr_t> setType{RE::hkbAnimationBindingSet::VTABLE[0]};
-                const REL::Relocation<std::uintptr_t> wrapperType{RE::VTABLE_hkbAnimationBindingWithTriggers[0]};
-                const bool valid=ReadValue(a,vt) && vt==setType.address() &&
-                    ReadValue(a+0x10,array) && array && ReadValue(a+0x18,count) &&
-                    count>reserved && count<=65534 &&
-                    ReadValue(array+8ULL*reserved,wrapper) && wrapper &&
-                    ReadValue(wrapper,wvt) && wvt==wrapperType.address();
-                if (valid) verifiedProbeIndex.store(reserved,std::memory_order_release);
-                Log("Registration probe: index="+std::to_string(reserved)+
-                    " binding count="+std::to_string(count)+
-                    (valid?" native wrapper verified":" native wrapper NOT verified")+
-                    "; no reuse or playback authorized");
+                if (ReadValue(a,vt) && vt==setType.address() &&
+                    ReadValue(a+0x18,count) && count==names.size() &&
+                    count>=before && count<=65534) {
+                    originalNameCount.store(before,std::memory_order_release);
+                    registeredNameCount.store(count,std::memory_order_release);
+                    Log("Live probe: original/Pandora-table count="+std::to_string(before)+
+                        " post-OAR count="+std::to_string(count)+
+                        "; no names appended");
+                } else Log("Live probe: registration boundaries invalid; skipped");
             } catch (...) {}
         }
     }
@@ -959,9 +996,6 @@ namespace {
         if (!nativeEnabled || priorRegistration.load(std::memory_order_acquire)) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableRegistrationProbe",0,ini.c_str())!=1) return;
-        if (!fs::is_regular_file("Data/Meshes/Actors/Character/Animations/ALE/ReservationProbe.hkx")) {
-            Log("Registration probe: test HKX missing; skipped"); return;
-        }
         const auto oar=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
         const REL::Relocation<std::uintptr_t> function{REL::ID(63846)};
         const auto call=function.address()+0x101;
