@@ -55,7 +55,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -451,6 +451,85 @@ namespace {
         return out.str();
     }
 
+    // Isolated x64 experiment, not a patch to Skyrim. Windows x64 ABI:
+    // RCX = pointer array, EDX = uint32 index, R8D = count.
+    // Both functions bounds-check the effective index and return zero if invalid.
+    // Only difference: movzx edx,dx vs mov edx,edx + nop.
+    // Native activation at +175 similarly narrows its index before array lookup.
+    // Never pass a live Havok array or call through the returned pointer.
+    using LookupSliceFn=std::uintptr_t (*)(const std::uintptr_t*,std::uint32_t,std::uint32_t);
+    struct LookupSliceMemory {
+        void* ptr=nullptr;
+        ~LookupSliceMemory() { if (ptr) ::VirtualFree(ptr,0,MEM_RELEASE); }
+    };
+    bool RunLookupSlice(const std::uintptr_t* array,std::uint32_t count,
+        bool widened,std::array<std::uintptr_t,6>& results) {
+        // movzx edx,dx ; cmp edx,r8d ; jae invalid ;
+        // mov rax,[rcx+rdx*8] ; ret ; invalid: xor eax,eax ; ret
+        std::array<unsigned char,16> code{
+            0x0f,0xb7,0xd2, 0x44,0x39,0xc2, 0x73,0x05,
+            0x48,0x8b,0x04,0xd1, 0xc3, 0x31,0xc0,0xc3
+        };
+        if (widened) { code[0]=0x89; code[1]=0xd2; code[2]=0x90; }
+        LookupSliceMemory memory;
+        memory.ptr=::VirtualAlloc(nullptr,code.size(),MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+        if (!memory.ptr) return false;
+        std::memcpy(memory.ptr,code.data(),code.size());
+        DWORD old=0;
+        if (!::VirtualProtect(memory.ptr,code.size(),PAGE_EXECUTE_READ,&old) ||
+            !::FlushInstructionCache(::GetCurrentProcess(),memory.ptr,code.size())) return false;
+        const auto fn=reinterpret_cast<LookupSliceFn>(memory.ptr);
+        constexpr std::uint32_t indices[]{0,65533,65535,65536,65537,131072};
+        for (std::size_t i=0;i<results.size();++i) results[i]=fn(array,indices[i],count);
+        return true;
+    }
+    bool isolatedLookupDone=false;
+    void ProbeIsolatedLookup(const ale::BindingObservation& low,
+        const ale::BindingObservation& high) {
+        if (isolatedLookupDone) return;
+        isolatedLookupDone=true;
+        // Recheck full native instruction block rather than trust partial anchors.
+        // This is an eligibility check only; no executable Skyrim memory is changed.
+        constexpr std::array<unsigned char,29> expected{
+            0x0f,0xb7,0x4b,0x70,0x4c,0x89,0xac,0x24,0x20,0x01,0x00,0x00,
+            0x3b,0x4a,0x18,0x7d,0x17,0x48,0x8b,0x42,0x10,
+            0x48,0x0f,0xb7,0xc9,0x4c,0x8b,0x2c,0xc8
+        };
+        const REL::Relocation<std::uintptr_t> activate{REL::ID(59252)};
+        std::array<unsigned char,expected.size()> actual{};
+        SIZE_T n=0;
+        if (!::ReadProcessMemory(::GetCurrentProcess(),
+            reinterpret_cast<const void*>(activate.address()+0x160),actual.data(),actual.size(),&n) ||
+            n!=actual.size() || actual!=expected) {
+            Log("Sidecar isolated lookup: native reference block changed; skipped");
+            return;
+        }
+        // Check process dynamic-code policy before allocating executable memory.
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy{};
+        if (!::GetProcessMitigationPolicy(::GetCurrentProcess(),ProcessDynamicCodePolicy,&policy,sizeof(policy)) ||
+            policy.ProhibitDynamicCode) {
+            Log("Sidecar isolated lookup: dynamic code policy unavailable/prohibited; skipped");
+            return;
+        }
+        // Private array of numeric observations. Nothing is dereferenced.
+        // Distinct nonzero markers at 65533, 65535 and 65537 test boundaries.
+        constexpr std::uint32_t count=65538;
+        std::vector<std::uintptr_t> slots(count,0);
+        slots[0]=low.wrapper; slots[65533]=1; slots[65535]=2;
+        slots[65536]=high.wrapper; slots[65537]=3;
+        std::array<std::uintptr_t,6> narrow{},wide{};
+        if (!RunLookupSlice(slots.data(),count,false,narrow) ||
+            !RunLookupSlice(slots.data(),count,true,wide)) {
+            Log("Sidecar isolated lookup: executable slice allocation failed; skipped");
+            return;
+        }
+        const bool ok=narrow==std::array<std::uintptr_t,6>{low.wrapper,1,2,low.wrapper,0,low.wrapper} &&
+            wide==std::array<std::uintptr_t,6>{low.wrapper,1,2,high.wrapper,3,0};
+        Log("Sidecar isolated lookup: "+std::string(ok?"PASS":"FAIL")+
+            " native reference block verified; 65536 narrow aliases 0, widened retains 65536; "
+            "65537 and out-of-range 131072 checked; private RX code and private array only");
+    }
+
     bool extendedShadowTestDone=false;
     void ProbeExtendedShadow(std::uintptr_t character, std::uint16_t source,
         const ale::BindingObservation& high) {
@@ -463,6 +542,7 @@ namespace {
             Log("Sidecar shadow: low-index observation unavailable; deferred");
             return;
         }
+        ProbeIsolatedLookup(low,high);
         using Table=ale::ExtendedIndexTable;
         Table table(200000);
         const Table::Entry lo{low.wrapper,low.binding,low.animation};
