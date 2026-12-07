@@ -55,7 +55,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -505,8 +505,14 @@ namespace {
             return;
         }
         // Check process dynamic-code policy before allocating executable memory.
+        // Older SDK target macros can hide the declaration even when the
+        // running OS exports it. Resolve dynamically with the exact Win32 ABI.
+        using MitigationPolicyFn=BOOL (WINAPI *)(HANDLE,PROCESS_MITIGATION_POLICY,PVOID,SIZE_T);
+        const auto kernel=::GetModuleHandleW(L"kernel32.dll");
+        const auto getPolicy=kernel?reinterpret_cast<MitigationPolicyFn>(
+            ::GetProcAddress(kernel,"GetProcessMitigationPolicy")):nullptr;
         PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy{};
-        if (!::GetProcessMitigationPolicy(::GetCurrentProcess(),ProcessDynamicCodePolicy,&policy,sizeof(policy)) ||
+        if (!getPolicy || !getPolicy(::GetCurrentProcess(),ProcessDynamicCodePolicy,&policy,sizeof(policy)) ||
             policy.ProhibitDynamicCode) {
             Log("Sidecar isolated lookup: dynamic code policy unavailable/prohibited; skipped");
             return;
