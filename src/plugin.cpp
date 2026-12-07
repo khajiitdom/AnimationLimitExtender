@@ -51,7 +51,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -95,6 +95,8 @@ namespace {
     bool ReadSmallString(std::uintptr_t address, std::string& value);
     bool ExecutableInModule(std::uintptr_t address, HMODULE owner);
     void TryProbeLoad();
+    void PollProbeLoad();
+    void ObserveProbeOnActivation(const RE::hkbContext& context);
     void InspectPlayerGraphs() {
         if (!nativeEnabled) return;
         auto* player = RE::PlayerCharacter::GetSingleton();
@@ -238,6 +240,7 @@ namespace {
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
         // Installed only after the previous function has been published.
+        ObserveProbeOnActivation(context);
         auto sample = activationSamples.load(std::memory_order_relaxed);
         while (sample < kSampleLimit &&
                !activationSamples.compare_exchange_weak(sample, sample + 1, std::memory_order_relaxed)) {}
@@ -498,12 +501,28 @@ namespace {
     static_assert(std::is_same_v<decltype(&ObserveFile<true>), FileFn>);
     static_assert(std::is_same_v<decltype(&ObserveFile<false>), FileFn>);
 
-    // No asynchronous Load on an unconstructed clip: the initial experiment
-    // only verifies virtual resolution against the live player binding set.
-    // Calling Queue/Load on fabricated objects would require separate proof
-    // of the entire hook chain's object contract and queue lifetime.
+    // Explicit one-shot OAR-style preload experiment. Persistent storage
+    // intentionally retained until process exit, never used for activation.
+    struct alignas(16) QueueProbeStorage {
+        std::byte pad00[0x30]{};
+        std::uint64_t userData=0;
+        std::byte pad38[0x38]{};
+        std::uint16_t index=0xffff;
+        std::byte tail[0x110-0x72]{};
+    };
+    static_assert(offsetof(QueueProbeStorage,userData)==0x30);
+    static_assert(offsetof(QueueProbeStorage,index)==0x70);
+    static_assert(sizeof(QueueProbeStorage)==0x110);
+    QueueProbeStorage probeStorage{};
+    std::uintptr_t probeSet=0,probeWrapper=0,probeCharacter=0;
+    std::atomic<bool> probeWatching{false};
+    bool probePending=false;
+    unsigned probePolls=0;
     void TryProbeLoad() {
         if (!nativeEnabled || probeLoadTestDone.load()) return;
+        const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",0,ini.c_str())!=1) return;
+        if (!previousActivate.load(std::memory_order_acquire)) { Log("Native queue probe: activation observer unavailable; skipped"); return; }
         const int index=verifiedProbeIndex.load(std::memory_order_acquire);
         if (index<0 || index>=65534) return;
         auto* player=RE::PlayerCharacter::GetSingleton();
@@ -535,14 +554,81 @@ namespace {
                 Log("Virtual probe: live binding validation failed: "+description);
                 continue;
             }
-            // Mapping is scoped to this locked inspection; no pointer is retained.
-            // No claim that this is a reusable reservation or a loaded asset.
+            if (observation.state!=ale::Residency::absent) {
+                Log("Native queue probe: slot not initially absent; skipped");
+                return;
+            }
+            auto* loader=RE::AnimationFileManagerSingleton::GetSingleton();
+            if (!loader) return;
+            std::uintptr_t table=0, queue=0, unload=0;
+            if (!ReadValue(reinterpret_cast<std::uintptr_t>(loader),table) ||
+                !ReadValue(table+8,queue) || !ReadValue(table+24,unload) ||
+                !ExecutableInModule(queue,::GetModuleHandleW(L"AnimationInjector.dll")) ||
+                !ExecutableInModule(unload,::GetModuleHandleW(L"AnimationInjector.dll"))) {
+                Log("Native queue probe: unknown loader chain; skipped"); return;
+            }
             if (probeLoadTestDone.exchange(true)) return;
-            Log("Virtual probe: virtualID="+std::to_string(kProbeVirtualId)+
-                " nativeIndex="+std::to_string(index)+" live name verified: "+name+
-                " binding={"+description+"}; native loading not attempted");
+            // OAR's preloader submits an index-only dummy. Full-sized, aligned
+            // persistent storage avoids dangling stack addresses; never invoke
+            // Load or virtual clip methods on this storage.
+            probeStorage.index=static_cast<std::uint16_t>(index);
+            RE::hkbContext ctx{};
+            ctx.character=&graph->characterInstance;
+            auto* clip=reinterpret_cast<RE::hkbClipGenerator*>(&probeStorage);
+            const auto result=reinterpret_cast<FileFn>(queue)(loader,ctx,clip,nullptr);
+            Log("Native queue probe: virtualID="+std::to_string(kProbeVirtualId)+
+                " nativeIndex="+std::to_string(index)+" result="+std::to_string(result)+
+                " userData="+std::to_string(probeStorage.userData));
+            probeSet=observation.set;
+            probeWrapper=observation.wrapper;
+            probeCharacter=reinterpret_cast<std::uintptr_t>(ctx.character);
+            probePending=true;
+            probeWatching.store(true,std::memory_order_release);
             return;
         }
+    }
+
+
+    // Called only on main-thread tasks. Reacquire graph, verify identity;
+    // never dereference saved pointers or call Unload after a generation change.
+    void PollProbeLoad() {
+        if (!probePending) return;
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+        if (!player || !player->GetAnimationGraphManager(manager) || !manager) return;
+        RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
+        for (const auto& graph:manager->graphs) {
+            if (!graph || reinterpret_cast<std::uintptr_t>(&graph->characterInstance)!=probeCharacter) continue;
+            ale::BindingObservation observed{};
+            const auto desc=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&observed);
+            if (observed.set!=probeSet || observed.wrapper!=probeWrapper) break;
+            if (observed.state==ale::Residency::resident) {
+                Log("Native queue probe: resident "+desc+"; no reuse authorized");
+                probePending=false;
+                // Keep the single reference until graph/process teardown. No
+                // forced unload of a possibly shared or still queued binding.
+            } else if (++probePolls>=120) {
+                Log("Native queue probe: residency not observed; retained, no reuse authorized");
+                probePending=false;
+            }
+            return;
+        }
+        Log("Native queue probe: graph changed; abandoned without touching old pointers");
+        probePending=false;
+    }
+    // Sample residency from actual activation callbacks, without modifying
+    // clip state. Main-thread polling is not required for this observer.
+    void ObserveProbeOnActivation(const RE::hkbContext& context) {
+        if (!probeWatching.load(std::memory_order_acquire)) return;
+        if (reinterpret_cast<std::uintptr_t>(context.character)!=probeCharacter) return;
+        try {
+            ale::BindingObservation observed{};
+            const auto desc=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&observed);
+            if (observed.set==probeSet && observed.wrapper==probeWrapper &&
+                observed.state==ale::Residency::resident &&
+                probeWatching.exchange(false,std::memory_order_acq_rel))
+                Log("Native queue probe: resident via activation "+desc+"; no reuse authorized");
+        } catch (...) {}
     }
 
     void InstallLoaderObserver() {
@@ -744,11 +830,12 @@ namespace {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
+            if (msg->type == SKSE::MessagingInterface::kPreLoadGame) { probeWatching.store(false,std::memory_order_release); probePending=false; }
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); TryProbeLoad(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); TryProbeLoad(); PollProbeLoad(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
