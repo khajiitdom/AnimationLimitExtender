@@ -94,3 +94,6 @@ First isolated executable x64 lookup experiment. Verify full 29-byte native acti
 
 ## v0.6.3
 Build fix for C2039/C3861 on GetProcessMitigationPolicy (declaration unavailable under current SDK target macros). Resolve the export from kernel32.dll at runtime with the documented WINAPI signature; if unavailable, policy query fails, or dynamic code is prohibited, skip the isolated executable experiment. No bypass of process mitigation, no global SDK target change, no additional trampoline, no INI edits. Build/runtime pending.
+
+## v0.6.4
+Call-scoped ClipSidecar association on actual hkbClipGenerator activation inputs, using the existing bounded 48-sample observer. Capture clip, character, behavior, verified binding set and unique sample scope; associate a diagnostic extended ID (65536 + observed native index), reject mismatched scope/index, retire before invoking chained activation. No persistent raw pointer map, no inferred graph generation, no clone inheritance, no playback redirect, no additional hook/trampoline. Unit tests cover mismatched identities, stale scope, pointer reuse with new scope and retirement. This deliberately does not establish persistent native clip lifetime or actual extended index production by OAR/Pandora. Existing live suite and packaging unchanged. Build/runtime pending.

@@ -21,6 +21,7 @@
 #include "ReleaseEvidence.h"
 #include "VirtualRegistry.h"
 #include "ExtendedIndex.h"
+#include "ClipSidecar.h"
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -55,7 +56,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -286,6 +287,22 @@ namespace {
         return result + (binding ? " slot non-null" : " slot null");
     }
 
+    // Observe real activation inputs only during the existing bounded hook.
+    // These are call-scoped numeric identities, not graph generation proofs.
+    bool CaptureClipIdentity(RE::hkbClipGenerator* clip,const RE::hkbContext& ctx,
+        std::uint64_t scope,ale::ClipSidecar::Identity& key,std::uint16_t& index) {
+        const auto address=reinterpret_cast<std::uintptr_t>(clip);
+        std::uintptr_t character=0,behavior=0,set=0,vt=0;
+        if (!address || !ReadValue(reinterpret_cast<std::uintptr_t>(&ctx),character) ||
+            !ReadValue(reinterpret_cast<std::uintptr_t>(&ctx)+8,behavior) ||
+            !character || !behavior || !ReadValue(address+0x70,index) || index>=65534 ||
+            !ReadValue(character+0x68,set) || !set || !ReadValue(set,vt)) return false;
+        const REL::Relocation<std::uintptr_t> expected{RE::hkbAnimationBindingSet::VTABLE[0]};
+        if (vt!=expected.address()) return false;
+        key={address,character,behavior,set,scope};
+        return true;
+    }
+
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
         // Installed only after the previous function has been published.
@@ -295,7 +312,31 @@ namespace {
                !activationSamples.compare_exchange_weak(sample, sample + 1, std::memory_order_relaxed)) {}
         if (sample >= kSampleLimit) { original(clip, context); return; }
         std::string before;
-        try { before = ObserveBinding(clip, context); } catch (...) {}
+        ale::ClipSidecar sidecar;
+        ale::ClipSidecar::Identity key{};
+        std::uint16_t native=0xffff;
+        bool attached=false;
+        try {
+            before = ObserveBinding(clip, context);
+            if (CaptureClipIdentity(clip,context,static_cast<std::uint64_t>(sample)+1,key,native)) {
+                // Test label, not an actual registered extended animation.
+                attached=sidecar.attach(key,{65536u+native,native});
+                const auto resolved=sidecar.resolve(key,native);
+                auto other=key; ++other.scope;
+                const bool ok=attached && resolved && resolved->extended==65536u+native &&
+                    !sidecar.resolve(other,native) &&
+                    !sidecar.resolve(key,static_cast<std::uint16_t>(native+1));
+                if (attached) Log("Clip sidecar: scoped real activation "+std::string(ok?"PASS":"FAIL")+
+                    " native="+std::to_string(native)+" extendedTestID="+std::to_string(65536u+native)+
+                    " scope="+std::to_string(key.scope)+"; diagnostic only");
+            }
+        } catch (...) {}
+        // Retire BEFORE calling the chained function: it can replace, clone or
+        // destroy clip state. Never use a pointer-based association after it.
+        sidecar.retire();
+        if (attached && sidecar.resolve(key,native)) {
+            try { Log("Clip sidecar: retirement FAIL"); } catch (...) {}
+        }
         original(clip, context);
         try {
             Log("Activate sample " + std::to_string(sample) + ": before={" + before +
