@@ -20,6 +20,7 @@
 #include <type_traits>
 #include "ReleaseEvidence.h"
 #include "VirtualRegistry.h"
+#include "ExtendedIndex.h"
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -54,7 +55,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.5.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -414,6 +415,33 @@ namespace {
         return out.str();
     }
 
+    bool extendedShadowTestDone=false;
+    void ProbeExtendedShadow(std::uintptr_t character, std::uint16_t source,
+        const ale::BindingObservation& high) {
+        if (extendedShadowTestDone || high.state!=ale::Residency::resident ||
+            !high.set || !high.wrapper || !high.binding || !high.animation || source==0) return;
+        ale::BindingObservation low{};
+        LoaderBindingSnapshot(character,0,&low);
+        if (low.set!=high.set || !low.wrapper || low.wrapper==high.wrapper ||
+            (low.state!=ale::Residency::resident && low.state!=ale::Residency::absent)) {
+            Log("Sidecar shadow: low-index observation unavailable; deferred");
+            return;
+        }
+        using Table=ale::ExtendedIndexTable;
+        Table table(Table::limit);
+        const Table::Entry lo{low.wrapper,low.binding,low.animation};
+        const Table::Entry hi{high.wrapper,high.binding,high.animation};
+        const bool valid=table.put(0,lo) && table.put(65536,hi) &&
+            table.put(199999,hi) && table.lookup(0)==lo &&
+            table.lookup(65536)==hi && table.lookup(199999)==hi &&
+            !table.lookup(65535) && !table.lookup(200000) &&
+            !Table::nativeIndex(65536) && !Table::nativeIndex(65534);
+        extendedShadowTestDone=true;
+        Log("Sidecar shadow: 32-bit lookup test "+std::string(valid?"PASS":"FAIL")+
+            " extendedID=65536 sourceNativeIndex="+std::to_string(source)+
+            " distinct from index 0; boundary=199999; NO native extended lookup or playback");
+    }
+
     template<bool Queue>
     std::int32_t ObserveFile(RE::AnimationFileManagerSingleton* self, const RE::hkbContext& ctx,
         RE::hkbClipGenerator* clip, void* sync) {
@@ -571,6 +599,9 @@ namespace {
             !ExecutableInModule(entry,::GetModuleHandleW(L"AnimationInjector.dll"))) {
             Log("Live probe: release loader identity changed; retained"); livePhase=LivePhase::failed; return;
         }
+        // The graph lock is held by the caller. Observe only; never retain pointers.
+        try { ProbeExtendedShadow(probeCharacter,CurrentProbeStorage().index,before); }
+        catch (...) { Log("Sidecar shadow: allocation/observation failed"); }
         probeReleased=true;
         const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&CurrentProbeContext());
         const auto priorState=CurrentProbeStorage().userData;
