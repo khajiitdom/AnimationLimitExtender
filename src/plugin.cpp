@@ -51,7 +51,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -599,6 +599,45 @@ namespace {
             probeSet=observation.set;
             probeWrapper=observation.wrapper;
             probeCharacter=reinterpret_cast<std::uintptr_t>(contextStorage.character);
+            // Queue=1 means a resident acquisition, not necessarily a newly
+            // loaded file. Check the exact slot immediately rather than wait
+            // for another activation (the observer may be buried in the chain).
+            ale::BindingObservation afterQueue{};
+            const auto afterText=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&afterQueue);
+            Log("Native queue probe: after Queue {"+afterText+"}; userData="+
+                std::to_string(probeStorage.userData));
+            if (afterQueue.set!=probeSet || afterQueue.wrapper!=probeWrapper ||
+                afterQueue.state==ale::Residency::unknown) {
+                Log("Native queue probe: identity or binding unreadable; retained; no reuse authorized");
+                return;
+            }
+            if (afterQueue.state==ale::Residency::resident) {
+                Log("Native queue probe: resident after Queue; Load not necessary; no reuse authorized");
+                return;
+            }
+            // OAR FakeClipGenerator::Update calls Load only with userData==8
+            // (pending state). Do not force Load on a Queue=1/userData=4 clip:
+            // this can be an acquired reference without a pending request.
+            std::uintptr_t loadEntry=0;
+            if (result==0 && probeStorage.userData==8 &&
+                ReadValue(table+16,loadEntry) &&
+                ExecutableInModule(loadEntry,::GetModuleHandleW(L"AnimationInjector.dll"))) {
+                // One bounded attempt using the same persistent dummy and
+                // context. OAR uses a fake clip for this exact pending-state
+                // Load path. No native activation or synthetic vtable.
+                const bool loaded=reinterpret_cast<LoadFn>(loadEntry)(loader,ctx,clip,nullptr);
+                ale::BindingObservation afterLoad{};
+                const auto loadText=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&afterLoad);
+                Log("Native queue probe: Load result="+std::to_string(loaded)+
+                    " userData="+std::to_string(probeStorage.userData)+" binding={"+loadText+"}");
+                if (afterLoad.set==probeSet && afterLoad.wrapper==probeWrapper &&
+                    afterLoad.state==ale::Residency::resident && loaded) {
+                    Log("Native queue probe: resident after Load; no reuse authorized");
+                    return;
+                }
+            } else {
+                Log("Native queue probe: Load skipped (not a verified pending request or unknown owner)");
+            }
             probePending=true;
             probeWatching.store(true,std::memory_order_release);
             return;

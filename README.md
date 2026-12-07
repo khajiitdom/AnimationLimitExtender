@@ -64,3 +64,6 @@ Build fix for CommonLibSSE-NG v3.7.0 missing AnimationFileManagerSingleton::GetS
 
 ## v0.4.7
 Fix C2027 from constructing hkbContext with an incomplete hkbGeneratorOutputListener in CommonLibSSE-NG v3.7.0. Use aligned, zero-initialized process-lifetime context storage with character at offset zero, matching OAR's index-only Queue convention; assert full context size and offset. No smart-pointer destruction or fabricated class definition. This remains an experimental ABI-level Queue probe, not a constructed Havok context. Build/runtime pending.
+
+## v0.4.8
+Inspect exact wrapper/binding immediately after Queue. A resident acquisition needs no explicit Load. If Queue returned 0 and userData is 8 (pending, per OAR FakeClipGenerator::Update), permit one Load attempt through the verified Injector-owned slot 2, with existing persistent probe storage. Otherwise retain and observe; no forced Load, Unload, reuse, or playback. Queue=1/userData=4 with absent binding is inconclusive, not a successful load. Build/runtime pending.
