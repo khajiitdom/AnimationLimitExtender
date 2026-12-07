@@ -52,3 +52,6 @@ Experimental independent native registration probe for AE 1.6.1170. Requires a u
 
 ## v0.4.3
 Fix overescaped probe path; normalize slash direction, repeated separators and trailing separators in directory guard. Attempt installation on PostLoad and PostPostLoad, with DataLoaded fallback if prior OAR target unavailable; prevent duplicate installation. Log bounded callback observations and DefaultFemale guard outcomes, pre-OAR name size/capacity and unreadable/duplicate name reasons. Existing conservative size/capacity guards retained. Package test folder with README.txt; copy the same single HKX back after MO2 Replace. No actual limit increase yet. Build/runtime pending.
+
+## v0.4.4
+Validate the registered probe index against the live DefaultFemale player graph under its update lock: verify exact registered path and bounded binding wrapper identity. Log a scoped virtual ID 100000 -> native index association, no persistent native pointers. This is not a functional remapper or a native loading test. OAR/Injector asynchronous loader object/lifetime contracts are not yet sufficiently verified to synthesize Queue/Load calls safely. No engine writes beyond the existing one-name registration probe. Packaging and 14-byte trampoline unchanged. Build/runtime pending.

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <type_traits>
 #include "ReleaseEvidence.h"
+#include "VirtualRegistry.h"
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -50,7 +51,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -87,6 +88,13 @@ namespace {
         return "size=" + std::to_string(size) + ", capacity=" + std::to_string(cap);
     }
 
+    constexpr std::uint32_t kProbeVirtualId = 100000;
+    constexpr char kProbeName[] = R"(Animations\ALE\ReservationProbe.hkx)";
+    std::atomic<int> verifiedProbeIndex{-1};
+    std::atomic<bool> probeLoadTestDone{false};
+    bool ReadSmallString(std::uintptr_t address, std::string& value);
+    bool ExecutableInModule(std::uintptr_t address, HMODULE owner);
+    void TryProbeLoad();
     void InspectPlayerGraphs() {
         if (!nativeEnabled) return;
         auto* player = RE::PlayerCharacter::GetSingleton();
@@ -490,6 +498,53 @@ namespace {
     static_assert(std::is_same_v<decltype(&ObserveFile<true>), FileFn>);
     static_assert(std::is_same_v<decltype(&ObserveFile<false>), FileFn>);
 
+    // No asynchronous Load on an unconstructed clip: the initial experiment
+    // only verifies virtual resolution against the live player binding set.
+    // Calling Queue/Load on fabricated objects would require separate proof
+    // of the entire hook chain's object contract and queue lifetime.
+    void TryProbeLoad() {
+        if (!nativeEnabled || probeLoadTestDone.load()) return;
+        const int index=verifiedProbeIndex.load(std::memory_order_acquire);
+        if (index<0 || index>=65534) return;
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+        if (!player || !player->GetAnimationGraphManager(manager) || !manager) return;
+        RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
+        for (const auto& graph:manager->graphs) {
+            if (!graph || _stricmp(graph->projectName.c_str(),"DefaultFemale")!=0) continue;
+            auto* setup=graph->characterInstance.setup.get();
+            auto* data=setup?setup->data.get():nullptr;
+            auto* strings=data?data->stringData.get():nullptr;
+            if (!strings) continue;
+            const auto addr=reinterpret_cast<std::uintptr_t>(strings);
+            std::uintptr_t array=0,raw=0;
+            std::int32_t count=0;
+            std::string name;
+            if (!ReadValue(addr+0x30,array) || !array ||
+                !ReadValue(addr+0x38,count) || count<=index || count>65534 ||
+                !ReadValue(array+8ULL*index,raw) || !raw ||
+                !ReadSmallString(raw & ~std::uintptr_t{1},name) ||
+                _stricmp(name.c_str(),kProbeName)!=0) {
+                Log("Virtual probe: live name identity mismatch; no mapping");
+                continue;
+            }
+            ale::BindingObservation observation{};
+            const auto description=LoaderBindingSnapshot(reinterpret_cast<std::uintptr_t>(&graph->characterInstance),
+                static_cast<std::uint16_t>(index),&observation);
+            if (!observation.set || !observation.wrapper || observation.state==ale::Residency::unknown) {
+                Log("Virtual probe: live binding validation failed: "+description);
+                continue;
+            }
+            // Mapping is scoped to this locked inspection; no pointer is retained.
+            // No claim that this is a reusable reservation or a loaded asset.
+            if (probeLoadTestDone.exchange(true)) return;
+            Log("Virtual probe: virtualID="+std::to_string(kProbeVirtualId)+
+                " nativeIndex="+std::to_string(index)+" live name verified: "+name+
+                " binding={"+description+"}; native loading not attempted");
+            return;
+        }
+    }
+
     void InstallLoaderObserver() {
         if (!nativeEnabled) return;
         const auto ini = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
@@ -531,7 +586,6 @@ namespace {
 
     // One experimental registration probe. Use the actual native constructor
     // for the tagged Havok string; never reallocate the game's name array.
-    constexpr char kProbeName[] = R"(Animations\ALE\ReservationProbe.hkx)";
     using RegistrationFn = void (*)(RE::hkbCharacterStringData*, RE::hkbAnimationBindingSet*,
         void*, RE::hkbBehaviorGraph*, const char*, void*);
     std::atomic<RegistrationFn> priorRegistration{nullptr};
@@ -628,6 +682,7 @@ namespace {
                     count>reserved && count<=65534 &&
                     ReadValue(array+8ULL*reserved,wrapper) && wrapper &&
                     ReadValue(wrapper,wvt) && wvt==wrapperType.address();
+                if (valid) verifiedProbeIndex.store(reserved,std::memory_order_release);
                 Log("Registration probe: index="+std::to_string(reserved)+
                     " binding count="+std::to_string(count)+
                     (valid?" native wrapper verified":" native wrapper NOT verified")+
@@ -693,7 +748,7 @@ namespace {
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); TryProbeLoad(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
