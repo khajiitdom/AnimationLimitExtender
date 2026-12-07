@@ -50,7 +50,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -531,7 +531,7 @@ namespace {
 
     // One experimental registration probe. Use the actual native constructor
     // for the tagged Havok string; never reallocate the game's name array.
-    constexpr char kProbeName[] = "Animations\\\\ALE\\\\ReservationProbe.hkx";
+    constexpr char kProbeName[] = R"(Animations\ALE\ReservationProbe.hkx)";
     using RegistrationFn = void (*)(RE::hkbCharacterStringData*, RE::hkbAnimationBindingSet*,
         void*, RE::hkbBehaviorGraph*, const char*, void*);
     std::atomic<RegistrationFn> priorRegistration{nullptr};
@@ -557,19 +557,34 @@ namespace {
             std::uintptr_t name = 0, vt = 0;
             const auto addr = reinterpret_cast<std::uintptr_t>(strings);
             const REL::Relocation<std::uintptr_t> stringType{RE::hkbCharacterStringData::VTABLE[0]};
-            if (strings && set && path && ReadValue(addr,vt) && vt==stringType.address() &&
-                ReadValue(addr+0xa0,name) && name &&
-                ReadSmallString(name & ~std::uintptr_t{1},project) &&
-                _stricmp(project.c_str(),"DefaultFemale")==0 &&
-                ReadSmallString(reinterpret_cast<std::uintptr_t>(path),directory) &&
-                (_stricmp(directory.c_str(),"Actors\\\\Character\\\\")==0 ||
-                 _stricmp(directory.c_str(),"Actors\\\\Character")==0) &&
-                !probeAttempted.exchange(true)) {
+            const bool validStrings = strings && ReadValue(addr,vt) && vt==stringType.address();
+            const bool validProject = validStrings && ReadValue(addr+0xa0,name) && name &&
+                ReadSmallString(name & ~std::uintptr_t{1},project);
+            const bool validPath = path && ReadSmallString(reinterpret_cast<std::uintptr_t>(path),directory);
+            std::string normalized;
+            for (char c : directory) {
+                if (c=='/') c='\\';
+                if (c=='\\' && !normalized.empty() && normalized.back()=='\\') continue;
+                normalized.push_back(c);
+            }
+            while (!normalized.empty() && normalized.back()=='\\') normalized.pop_back();
+            static std::atomic<unsigned> calls{0};
+            const auto callNumber=calls.fetch_add(1,std::memory_order_relaxed);
+            if (callNumber<32 || (validProject && _stricmp(project.c_str(),"DefaultFemale")==0)) {
+                Log("Registration probe: callback="+std::to_string(callNumber)+
+                    " project="+(validProject?project:"<unreadable>")+
+                    " path="+(validPath?directory:"<unreadable>"));
+            }
+            const bool targetProject=validProject && _stricmp(project.c_str(),"DefaultFemale")==0;
+            const bool targetPath=validPath && _stricmp(normalized.c_str(),R"(Actors\Character)")==0;
+            if (targetProject && !targetPath) Log("Registration probe: DefaultFemale path guard rejected: "+normalized);
+            if (targetProject && targetPath && set && !probeAttempted.exchange(true)) {
                 // Runtime layout uses hkStringPtr elements, as in OAR/Injector.
                 // The CommonLib v3.7 declared element type is different.
                 auto& names=*reinterpret_cast<RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
                 const auto n=names.size();
                 const auto cap=names.capacity();
+                Log("Registration probe: pre-OAR names="+std::to_string(n)+" capacity="+std::to_string(cap));
                 bool unique=true;
                 if (n<=0 || n>=60000 || cap<=n || !names.data()) unique=false;
                 if (unique) {
@@ -578,9 +593,10 @@ namespace {
                         std::string current;
                         if (!ReadValue(reinterpret_cast<std::uintptr_t>(names.data())+8ULL*i,raw) ||
                             !raw || !ReadSmallString(raw & ~std::uintptr_t{1},current)) {
+                            Log("Registration probe: unreadable existing name index="+std::to_string(i));
                             unique=false; break;
                         }
-                        if (_stricmp(current.c_str(),kProbeName)==0) {unique=false; break;}
+                        if (_stricmp(current.c_str(),kProbeName)==0) {Log("Registration probe: name already registered"); unique=false; break;}
                     }
                 }
                 if (unique) {
@@ -629,7 +645,7 @@ namespace {
     }
 
     void InstallRegistrationProbe() {
-        if (!nativeEnabled) return;
+        if (!nativeEnabled || priorRegistration.load(std::memory_order_acquire)) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableRegistrationProbe",0,ini.c_str())!=1) return;
         if (!fs::is_regular_file("Data/Meshes/Actors/Character/Animations/ALE/ReservationProbe.hkx")) {
@@ -673,7 +689,8 @@ namespace {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) SnapshotNativeCode("PostLoad");
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });

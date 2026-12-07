@@ -26,6 +26,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package/SKSE/Plugins
+          New-Item -ItemType Directory -Force package/Meshes/Actors/Character/Animations/ALE
+          'Copy one working ordinary Skyrim SE/AE character animation here as ReservationProbe.hkx. Do not move the original. No Pandora regeneration or animation trigger required. This is a temporary test.' | Set-Content package/Meshes/Actors/Character/Animations/ALE/README.txt -Encoding ascii
           Copy-Item build/Release/AnimationLimitExtender.dll package/SKSE/Plugins/
           $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
           $version = $manifest.'version-string'
