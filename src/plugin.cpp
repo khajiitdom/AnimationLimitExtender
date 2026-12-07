@@ -51,7 +51,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.5 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.6 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -558,11 +558,17 @@ namespace {
                 Log("Native queue probe: slot not initially absent; skipped");
                 return;
             }
-            auto* loader=RE::AnimationFileManagerSingleton::GetSingleton();
-            if (!loader) return;
-            std::uintptr_t table=0, queue=0, unload=0;
-            if (!ReadValue(reinterpret_cast<std::uintptr_t>(loader),table) ||
-                !ReadValue(table+8,queue) || !ReadValue(table+24,unload) ||
+            // CommonLibSSE-NG newer header GetSingleton: RELOCATION_ID(520994,407512).
+            // v3.7.0 lacks this accessor; resolve AE global and validate actual vtable.
+            const REL::Relocation<std::uintptr_t> singleton{REL::ID(407512)};
+            std::uintptr_t loaderAddress=0, table=0, queue=0, unload=0;
+            const REL::Relocation<std::uintptr_t> expectedTable{RE::VTABLE_AnimationFileManagerSingleton[0]};
+            if (!ReadValue(singleton.address(),loaderAddress) || !loaderAddress ||
+                !ReadValue(loaderAddress,table) || table!=expectedTable.address()) {
+                Log("Native queue probe: singleton unavailable or vtable mismatch; skipped"); return;
+            }
+            auto* loader=reinterpret_cast<RE::AnimationFileManagerSingleton*>(loaderAddress);
+            if (!ReadValue(table+8,queue) || !ReadValue(table+24,unload) ||
                 !ExecutableInModule(queue,::GetModuleHandleW(L"AnimationInjector.dll")) ||
                 !ExecutableInModule(unload,::GetModuleHandleW(L"AnimationInjector.dll"))) {
                 Log("Native queue probe: unknown loader chain; skipped"); return;

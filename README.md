@@ -58,3 +58,6 @@ Validate the registered probe index against the live DefaultFemale player graph 
 
 ## v0.4.5
 One-shot experimental Queue call for verified virtual ID 100000 / ALE reservation, following OAR index-only preload convention with process-lifetime full-size aligned dummy storage. Requires known Injector Queue/Unload entry owners, initially absent binding, verified live name, and activation observer. Observe residency after Queue and via native activation; no explicit Load call on dummy, no playback, no forced Unload or reuse. One retained reference until native graph/process teardown; stop watching at pre-load. This is experimental, not a verified loader ABI for arbitrary DLL versions. Test on a disposable save; walk around after loading. No limit increase. Packaging unchanged except INI and README. Build/runtime pending.
+
+## v0.4.6
+Build fix for CommonLibSSE-NG v3.7.0 missing AnimationFileManagerSingleton::GetSingleton. Use AE relocation ID 407512 from newer CommonLibSSE-NG documented accessor (SE 520994, AE 407512); read singleton pointer with ReadValue and require exact expected vtable before Queue. Runtime remains restricted to 1.6.1170. No dependency upgrade, no changes to probe strategy or packaging. Build/runtime pending.
