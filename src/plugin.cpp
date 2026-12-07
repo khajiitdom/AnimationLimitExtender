@@ -13,6 +13,9 @@
 #include <cctype>
 #include <mutex>
 #include <atomic>
+#include <chrono>
+#include <RE/B/BSInputDeviceManager.h>
+#include <RE/I/InputEvent.h>
 #include <cstring>
 #include <type_traits>
 #include "ReleaseEvidence.h"
@@ -51,7 +54,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -518,6 +521,23 @@ namespace {
     std::atomic<bool> probeWatching{false};
     bool probePending=false;
     unsigned probePolls=0;
+    using ProbeClock=std::chrono::steady_clock;
+    ProbeClock::time_point probeDeadline{};
+    std::atomic<bool> probeRetryActive{false}, probeTaskQueued{false};
+    std::atomic<std::uint64_t> nextProbeTick{0};
+    std::uintptr_t probeLoaderAddress=0;
+    struct alignas(16) QueueContextStorage {
+        RE::hkbCharacter* character=nullptr;
+        std::byte tail[sizeof(RE::hkbContext)-sizeof(RE::hkbCharacter*)]{};
+    };
+    static_assert(sizeof(QueueContextStorage)==sizeof(RE::hkbContext));
+    static_assert(offsetof(QueueContextStorage,character)==0);
+    QueueContextStorage probeContext{};
+    void StopProbeRetry() {
+        probeRetryActive.store(false,std::memory_order_release);
+        probeWatching.store(false,std::memory_order_release);
+        probePending=false;
+    }
     void TryProbeLoad() {
         if (!nativeEnabled || probeLoadTestDone.load()) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
@@ -582,15 +602,8 @@ namespace {
             // hkbContext (v3.7.0 leaves hkbGeneratorOutputListener incomplete).
             // Full-sized zeroed storage; only the character field is populated.
             // No hkRefPtr constructors/destructors or virtual context methods.
-            struct alignas(16) QueueContextStorage {
-                RE::hkbCharacter* character=nullptr;
-                std::byte tail[sizeof(RE::hkbContext)-sizeof(RE::hkbCharacter*)]{};
-            };
-            static_assert(sizeof(QueueContextStorage)==sizeof(RE::hkbContext));
-            static_assert(offsetof(QueueContextStorage,character)==0);
-            static QueueContextStorage contextStorage{};
-            contextStorage.character=&graph->characterInstance;
-            const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&contextStorage);
+            probeContext.character=&graph->characterInstance;
+            const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&probeContext);
             auto* clip=reinterpret_cast<RE::hkbClipGenerator*>(&probeStorage);
             const auto result=reinterpret_cast<FileFn>(queue)(loader,ctx,clip,nullptr);
             Log("Native queue probe: virtualID="+std::to_string(kProbeVirtualId)+
@@ -598,7 +611,8 @@ namespace {
                 " userData="+std::to_string(probeStorage.userData));
             probeSet=observation.set;
             probeWrapper=observation.wrapper;
-            probeCharacter=reinterpret_cast<std::uintptr_t>(contextStorage.character);
+            probeCharacter=reinterpret_cast<std::uintptr_t>(probeContext.character);
+            probeLoaderAddress=loaderAddress;
             // Queue=1 means a resident acquisition, not necessarily a newly
             // loaded file. Check the exact slot immediately rather than wait
             // for another activation (the observer may be buried in the chain).
@@ -639,38 +653,138 @@ namespace {
                 Log("Native queue probe: Load skipped (not a verified pending request or unknown owner)");
             }
             probePending=true;
+            probeDeadline=ProbeClock::now()+std::chrono::seconds(90);
+            nextProbeTick.store(0,std::memory_order_relaxed);
             probeWatching.store(true,std::memory_order_release);
+            if (result==0 && probeStorage.userData==8) {
+                probeRetryActive.store(true,std::memory_order_release);
+                Log("Native queue probe: bounded retry enabled (250ms, 90s)");
+            } else {
+                Log("Native queue probe: no verified pending state; observation only");
+            }
             return;
         }
     }
 
 
-    // Called only on main-thread tasks. Reacquire graph, verify identity;
-    // never dereference saved pointers or call Unload after a generation change.
+    // All retries execute on the main thread, using the same graph lock and
+    // persistent Queue storage. No repeated Queue or forced Unload.
     void PollProbeLoad() {
-        if (!probePending) return;
+        if (!probePending || !probeRetryActive.load(std::memory_order_acquire)) return;
+        if (ProbeClock::now()>=probeDeadline || probePolls>=360) {
+            Log("Native queue probe: retry timeout; request retained; no reuse authorized");
+            StopProbeRetry(); return;
+        }
         auto* player=RE::PlayerCharacter::GetSingleton();
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
-        if (!player || !player->GetAnimationGraphManager(manager) || !manager) return;
+        if (!player || !player->GetAnimationGraphManager(manager) || !manager) {
+            Log("Native queue probe: player graph unavailable; retry stopped");
+            StopProbeRetry(); return;
+        }
         RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
         for (const auto& graph:manager->graphs) {
             if (!graph || reinterpret_cast<std::uintptr_t>(&graph->characterInstance)!=probeCharacter) continue;
+            if (_stricmp(graph->projectName.c_str(),"DefaultFemale")!=0) break;
+            auto* setup=graph->characterInstance.setup.get();
+            auto* data=setup?setup->data.get():nullptr;
+            auto* strings=data?data->stringData.get():nullptr;
+            std::uintptr_t array=0,raw=0;
+            std::int32_t count=0;
+            std::string name;
+            const auto addr=reinterpret_cast<std::uintptr_t>(strings);
+            const auto index=probeStorage.index;
+            if (!strings || index!=verifiedProbeIndex.load(std::memory_order_acquire) ||
+                !ReadValue(addr+0x30,array) || !array ||
+                !ReadValue(addr+0x38,count) || count<=index || count>65534 ||
+                !ReadValue(array+8ULL*index,raw) || !raw ||
+                !ReadSmallString(raw & ~std::uintptr_t{1},name) ||
+                _stricmp(name.c_str(),kProbeName)!=0) break;
             ale::BindingObservation observed{};
-            const auto desc=LoaderBindingSnapshot(probeCharacter,probeStorage.index,&observed);
-            if (observed.set!=probeSet || observed.wrapper!=probeWrapper) break;
+            const auto desc=LoaderBindingSnapshot(probeCharacter,index,&observed);
+            if (observed.set!=probeSet || observed.wrapper!=probeWrapper ||
+                observed.state==ale::Residency::unknown) break;
             if (observed.state==ale::Residency::resident) {
-                Log("Native queue probe: resident "+desc+"; no reuse authorized");
-                probePending=false;
-                // Keep the single reference until graph/process teardown. No
-                // forced unload of a possibly shared or still queued binding.
-            } else if (++probePolls>=120) {
-                Log("Native queue probe: residency not observed; retained, no reuse authorized");
-                probePending=false;
+                Log("Native queue probe: resident on retry "+desc+"; no reuse authorized");
+                StopProbeRetry(); return;
+            }
+            if (probeStorage.userData!=8) {
+                Log("Native queue probe: pending state changed; retry stopped; "+desc);
+                StopProbeRetry(); return;
+            }
+            const REL::Relocation<std::uintptr_t> singleton{REL::ID(407512)};
+            const REL::Relocation<std::uintptr_t> expectedTable{RE::VTABLE_AnimationFileManagerSingleton[0]};
+            std::uintptr_t loaderAddress=0,table=0,loadEntry=0;
+            if (!ReadValue(singleton.address(),loaderAddress) || !loaderAddress ||
+                loaderAddress!=probeLoaderAddress || !ReadValue(loaderAddress,table) ||
+                table!=expectedTable.address() || !ReadValue(table+16,loadEntry) ||
+                !ExecutableInModule(loadEntry,::GetModuleHandleW(L"AnimationInjector.dll"))) {
+                Log("Native queue probe: retry loader chain changed; stopped");
+                StopProbeRetry(); return;
+            }
+            const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&probeContext);
+            const bool loaded=reinterpret_cast<LoadFn>(loadEntry)(
+                reinterpret_cast<RE::AnimationFileManagerSingleton*>(loaderAddress),
+                ctx,reinterpret_cast<RE::hkbClipGenerator*>(&probeStorage),nullptr);
+            ++probePolls;
+            ale::BindingObservation after{};
+            const auto afterText=LoaderBindingSnapshot(probeCharacter,index,&after);
+            if (probePolls==1 || probePolls%20==0 || loaded || probeStorage.userData!=8)
+                Log("Native queue probe: retry="+std::to_string(probePolls)+
+                    " Load result="+std::to_string(loaded)+" userData="+
+                    std::to_string(probeStorage.userData)+" binding={"+afterText+"}");
+            if (after.set!=probeSet || after.wrapper!=probeWrapper ||
+                after.state==ale::Residency::unknown) break;
+            if (after.state==ale::Residency::resident) {
+                Log("Native queue probe: resident after retry "+afterText+"; no reuse authorized");
+                StopProbeRetry(); return;
+            }
+            if (loaded || probeStorage.userData!=8) {
+                Log("Native queue probe: Load completed or state changed without residency; stopped");
+                StopProbeRetry();
             }
             return;
         }
-        Log("Native queue probe: graph changed; abandoned without touching old pointers");
-        probePending=false;
+        Log("Native queue probe: graph/name/binding identity changed; retry stopped");
+        StopProbeRetry();
+    }
+
+    // Input events only schedule the work; they do not call Havok under the
+    // input event source lock. Coalesce tasks and throttle using monotonic time.
+    class ProbeInputSink final : public RE::BSTEventSink<RE::InputEvent*> {
+    public:
+        RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const*,
+            RE::BSTEventSource<RE::InputEvent*>*) override {
+            if (!probeRetryActive.load(std::memory_order_acquire))
+                return RE::BSEventNotifyControl::kContinue;
+            const auto now=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                ProbeClock::now().time_since_epoch()).count());
+            auto due=nextProbeTick.load(std::memory_order_relaxed);
+            if (now<due || !nextProbeTick.compare_exchange_strong(due,now+250))
+                return RE::BSEventNotifyControl::kContinue;
+            const auto* tasks=SKSE::GetTaskInterface();
+            if (tasks && !probeTaskQueued.exchange(true,std::memory_order_acq_rel)) {
+                try {
+                    tasks->AddTask([] {
+                        try { PollProbeLoad(); }
+                        catch (...) { StopProbeRetry(); }
+                        probeTaskQueued.store(false,std::memory_order_release);
+                    });
+                } catch (...) {
+                    probeTaskQueued.store(false,std::memory_order_release);
+                }
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+    };
+    void InstallProbeInputSink() {
+        static ProbeInputSink sink;
+        static bool installed=false;
+        if (installed || !nativeEnabled) return;
+        if (auto* input=RE::BSInputDeviceManager::GetSingleton()) {
+            input->AddEventSink(&sink);
+            installed=true;
+            Log("Native queue probe: retry input sink installed");
+        }
     }
     // Sample residency from actual activation callbacks, without modifying
     // clip state. Main-thread polling is not required for this observer.
@@ -886,12 +1000,13 @@ namespace {
         if (!msg) return;
         try {
             Log("SKSE message: " + std::to_string(msg->type));
-            if (msg->type == SKSE::MessagingInterface::kPreLoadGame) { probeWatching.store(false,std::memory_order_release); probePending=false; }
+            if (msg->type == SKSE::MessagingInterface::kPreLoadGame) StopProbeRetry();
+            if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); TryProbeLoad(); PollProbeLoad(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); InstallProbeInputSink(); TryProbeLoad(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }

@@ -67,3 +67,6 @@ Fix C2027 from constructing hkbContext with an incomplete hkbGeneratorOutputList
 
 ## v0.4.8
 Inspect exact wrapper/binding immediately after Queue. A resident acquisition needs no explicit Load. If Queue returned 0 and userData is 8 (pending, per OAR FakeClipGenerator::Update), permit one Load attempt through the verified Injector-owned slot 2, with existing persistent probe storage. Otherwise retain and observe; no forced Load, Unload, reuse, or playback. Queue=1/userData=4 with absent binding is inconclusive, not a successful load. Build/runtime pending.
+
+## v0.4.9
+Retry pending native Load at most once per 250 ms, for up to 90 seconds / 360 attempts, via input sink scheduling coalesced SKSE main-thread tasks. Input activity is required to schedule retries. Validate current player graph, exact path, index, set, wrapper, singleton and Injector-owned Load entry on every retry. Stop on residency, state change, timeout or pre-load-game. No repeated Queue, forced Unload, or reuse; outstanding reference remains retained until native teardown/process exit. Timeout is evaluated on the next scheduled poll, not an independent timer. No new trampoline. Build/runtime pending.
