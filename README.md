@@ -61,3 +61,6 @@ One-shot experimental Queue call for verified virtual ID 100000 / ALE reservatio
 
 ## v0.4.6
 Build fix for CommonLibSSE-NG v3.7.0 missing AnimationFileManagerSingleton::GetSingleton. Use AE relocation ID 407512 from newer CommonLibSSE-NG documented accessor (SE 520994, AE 407512); read singleton pointer with ReadValue and require exact expected vtable before Queue. Runtime remains restricted to 1.6.1170. No dependency upgrade, no changes to probe strategy or packaging. Build/runtime pending.
+
+## v0.4.7
+Fix C2027 from constructing hkbContext with an incomplete hkbGeneratorOutputListener in CommonLibSSE-NG v3.7.0. Use aligned, zero-initialized process-lifetime context storage with character at offset zero, matching OAR's index-only Queue convention; assert full context size and offset. No smart-pointer destruction or fabricated class definition. This remains an experimental ABI-level Queue probe, not a constructed Havok context. Build/runtime pending.

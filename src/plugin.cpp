@@ -51,7 +51,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.4.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.4.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -578,8 +578,19 @@ namespace {
             // persistent storage avoids dangling stack addresses; never invoke
             // Load or virtual clip methods on this storage.
             probeStorage.index=static_cast<std::uint16_t>(index);
-            RE::hkbContext ctx{};
-            ctx.character=&graph->characterInstance;
+            // Match OAR's index-only preload ABI without constructing a C++
+            // hkbContext (v3.7.0 leaves hkbGeneratorOutputListener incomplete).
+            // Full-sized zeroed storage; only the character field is populated.
+            // No hkRefPtr constructors/destructors or virtual context methods.
+            struct alignas(16) QueueContextStorage {
+                RE::hkbCharacter* character=nullptr;
+                std::byte tail[sizeof(RE::hkbContext)-sizeof(RE::hkbCharacter*)]{};
+            };
+            static_assert(sizeof(QueueContextStorage)==sizeof(RE::hkbContext));
+            static_assert(offsetof(QueueContextStorage,character)==0);
+            static QueueContextStorage contextStorage{};
+            contextStorage.character=&graph->characterInstance;
+            const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&contextStorage);
             auto* clip=reinterpret_cast<RE::hkbClipGenerator*>(&probeStorage);
             const auto result=reinterpret_cast<FileFn>(queue)(loader,ctx,clip,nullptr);
             Log("Native queue probe: virtualID="+std::to_string(kProbeVirtualId)+
@@ -587,7 +598,7 @@ namespace {
                 " userData="+std::to_string(probeStorage.userData));
             probeSet=observation.set;
             probeWrapper=observation.wrapper;
-            probeCharacter=reinterpret_cast<std::uintptr_t>(ctx.character);
+            probeCharacter=reinterpret_cast<std::uintptr_t>(contextStorage.character);
             probePending=true;
             probeWatching.store(true,std::memory_order_release);
             return;
