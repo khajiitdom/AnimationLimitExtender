@@ -54,7 +54,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.5.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.5.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -97,6 +97,7 @@ namespace {
     std::atomic<int> verifiedProbeIndex{-1};
     unsigned nextLiveProbe=0;
     unsigned activeLiveProbe=0;
+    bool liveReload=false;
     bool liveSuiteStarted=false;
     enum class LivePhase { waiting, running, completed, failed };
     LivePhase livePhase=LivePhase::waiting;
@@ -524,8 +525,8 @@ namespace {
     static_assert(offsetof(QueueProbeStorage,userData)==0x30);
     static_assert(offsetof(QueueProbeStorage,index)==0x70);
     static_assert(sizeof(QueueProbeStorage)==0x110);
-    QueueProbeStorage probeStorageBank[2]{};
-    QueueProbeStorage& CurrentProbeStorage() { return probeStorageBank[activeLiveProbe]; }
+    QueueProbeStorage probeStorageBank[4]{};
+    QueueProbeStorage& CurrentProbeStorage() { return probeStorageBank[2*activeLiveProbe+(liveReload?1:0)]; }
     std::uintptr_t probeSet=0,probeWrapper=0,probeCharacter=0;
     std::atomic<bool> probeWatching{false};
     bool probePending=false;
@@ -543,8 +544,8 @@ namespace {
     };
     static_assert(sizeof(QueueContextStorage)==sizeof(RE::hkbContext));
     static_assert(offsetof(QueueContextStorage,character)==0);
-    QueueContextStorage probeContextBank[2]{};
-    QueueContextStorage& CurrentProbeContext() { return probeContextBank[activeLiveProbe]; }
+    QueueContextStorage probeContextBank[4]{};
+    QueueContextStorage& CurrentProbeContext() { return probeContextBank[2*activeLiveProbe+(liveReload?1:0)]; }
     void StopProbeRetry() {
         probeRetryActive.store(false,std::memory_order_release);
         probeWatching.store(false,std::memory_order_release);
@@ -578,7 +579,7 @@ namespace {
             reinterpret_cast<RE::hkbClipGenerator*>(&CurrentProbeStorage()),nullptr);
         ale::BindingObservation after{};
         const auto desc=LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&after);
-        livePhase=(CurrentProbeStorage().userData==0 && after.set==probeSet && after.wrapper==probeWrapper && after.state!=ale::Residency::unknown)?LivePhase::completed:LivePhase::failed;
+        livePhase=(CurrentProbeStorage().userData==0 && after.set==probeSet && after.wrapper==probeWrapper && (after.state==ale::Residency::absent || after.state==ale::Residency::resident))?LivePhase::completed:LivePhase::failed;
         Log("Live probe: Unload result="+std::to_string(result)+" userData="+
             std::to_string(priorState)+"->"+std::to_string(CurrentProbeStorage().userData)+
             " binding={"+desc+"}; shared slot never reusable by ALE");
@@ -642,7 +643,24 @@ namespace {
                 if (fallback>=0) { index=fallback; name=fallbackName; observation=fallbackObservation; return true; }
                 return false;
             };
-            if (!(usePandora?choose(0,originalCount,true):choose(originalCount,registeredCount,false))) {
+            if (liveReload) {
+                index=verifiedProbeIndex.load(std::memory_order_acquire);
+                std::uintptr_t raw=0;
+                if (character!=probeCharacter || index<0 || index>=count ||
+                    !ReadValue(array+8ULL*index,raw) || !raw ||
+                    !ReadSmallString(raw & ~std::uintptr_t{1},name) ||
+                    _stricmp(name.c_str(),probeName.c_str())!=0) {
+                    Log("Live probe: reload graph/name changed; skipped");
+                    livePhase=LivePhase::failed; return;
+                }
+                LoaderBindingSnapshot(character,static_cast<std::uint16_t>(index),&observation);
+                if (observation.set!=probeSet || observation.wrapper!=probeWrapper ||
+                    (observation.state!=ale::Residency::absent && observation.state!=ale::Residency::resident)) {
+                    Log("Live probe: reload wrapper identity changed; skipped");
+                    livePhase=LivePhase::failed; return;
+                }
+                Log("Live probe: reload same path/index; new independent request");
+            } else if (!(usePandora?choose(0,originalCount,true):choose(originalCount,registeredCount,false))) {
                 Log("Live probe: no eligible "+std::string(usePandora?"original/Pandora-table":"OAR replacement")+" animation; skipped");
                 livePhase=LivePhase::failed; return;
             }
@@ -683,7 +701,7 @@ namespace {
             auto* clip=reinterpret_cast<RE::hkbClipGenerator*>(&CurrentProbeStorage());
             const auto result=reinterpret_cast<FileFn>(queue)(loader,ctx,clip,nullptr);
             Log("Native queue probe: virtualID="+std::to_string(kProbeVirtualId+activeLiveProbe)+
-                " nativeIndex="+std::to_string(index)+" result="+std::to_string(result)+
+                " cycle="+std::string(liveReload?"reload":"initial")+" nativeIndex="+std::to_string(index)+" result="+std::to_string(result)+
                 " userData="+std::to_string(CurrentProbeStorage().userData));
             probeSet=observation.set;
             probeWrapper=observation.wrapper;
@@ -702,7 +720,7 @@ namespace {
                 Log("Native queue probe: identity or binding unreadable; retained; no reuse authorized");
                 livePhase=LivePhase::failed; return;
             }
-            if (afterQueue.state==ale::Residency::resident && result==1 && CurrentProbeStorage().userData==4) {
+            if (afterQueue.state==ale::Residency::resident && result==1 && (CurrentProbeStorage().userData==4 || CurrentProbeStorage().userData==12)) {
                 Log("Native queue probe: resident after Queue; Load not necessary; no reuse authorized");
                 ReleaseLiveProbe(afterQueue);
                 return;
@@ -880,9 +898,19 @@ namespace {
         }
         while (nextLiveProbe<2 && !probePending) {
             if (livePhase==LivePhase::running) livePhase=LivePhase::failed;
+            if (livePhase==LivePhase::completed && !liveReload) {
+                Log("Live probe suite: initial acquire/release completed; scheduling same-index reload");
+                liveReload=true;
+                livePhase=LivePhase::waiting;
+                liveWaitingLogged=false;
+                liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                // Return so reload happens on a later main-thread task, outside the previous graph lock.
+                return;
+            }
             if (livePhase==LivePhase::completed || livePhase==LivePhase::failed) {
                 Log("Live probe suite: "+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+
-                    (livePhase==LivePhase::completed?" completed (request released; shared slot not reusable)":" failed/inconclusive"));
+                    (livePhase==LivePhase::completed?" completed (initial + reload requests released; shared slot not reusable)":" failed/inconclusive"));
+                liveReload=false;
                 ++nextLiveProbe;
                 livePhase=LivePhase::waiting;
                 liveWaitingLogged=false;
@@ -901,7 +929,7 @@ namespace {
             probeOwnReference=false;
             probeReleased=false;
             probePolls=0;
-            probeName.clear();
+            if (!liveReload) probeName.clear();
             TryProbeLoad(activeLiveProbe==1);
             if (livePhase==LivePhase::waiting || probePending) return;
         }
@@ -1080,7 +1108,7 @@ namespace {
                 liveSuiteArmed.store(false,std::memory_order_release);
                 StopProbeRetry();
                 if (liveSuiteStarted) nextLiveProbe=2;
-                else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; }
+                else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); InstallRegistrationProbe(); }
