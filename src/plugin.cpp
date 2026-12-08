@@ -23,6 +23,7 @@
 #include "ExtendedIndex.h"
 #include "ClipSidecar.h"
 #include <RE/H/hkaAnimationBinding.h>
+#include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
 #include <RE/H/hkReferencedObject.h>
 #include <RE/H/hkbClipGenerator.h>
@@ -59,7 +60,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -166,6 +167,51 @@ namespace {
 
     // Read only bounded instruction windows from known animation functions.
     // No executable writes, trampolines, or calls to these target functions.
+    std::array<std::uintptr_t,6> initialLoaderSlots{};
+    void SnapshotLoaderEntry(std::uintptr_t address,const std::string& label) {
+        const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+        if (!address || address<base || !ExecutableInModule(address,::GetModuleHandleW(nullptr))) return;
+        std::ostringstream header;
+        header<<"HKX loader trace: "<<label<<" RVA=0x"<<std::hex<<address-base;
+        Log(header.str());
+        // Raw bytes only: not inferred instruction boundaries or calls.
+        for (std::size_t offset=0;offset<0x400;offset+=16) {
+            std::array<unsigned char,16> bytes{};
+            SIZE_T read=0;
+            if (!ExecutableInModule(address+offset,::GetModuleHandleW(nullptr)) ||
+                !ExecutableInModule(address+offset+15,::GetModuleHandleW(nullptr)) ||
+                !::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(address+offset),
+                    bytes.data(),bytes.size(),&read) || read!=bytes.size()) break;
+            std::ostringstream line;
+            line<<"  loader +"<<std::hex<<std::setw(4)<<std::setfill('0')<<offset<<":";
+            for (auto byte:bytes) line<<" "<<std::setw(2)<<static_cast<unsigned>(byte);
+            Log(line.str());
+        }
+    }
+    void TraceNativeLoader(const char* phase,bool initial) {
+        if (!nativeEnabled) return;
+        const REL::Relocation<std::uintptr_t> vt{RE::VTABLE_AnimationFileManagerSingleton[0]};
+        unsigned native=0;
+        for (unsigned slot=1;slot<=5;++slot) {
+            std::uintptr_t entry=0;
+            if (!ReadValue(vt.address()+slot*sizeof(void*),entry) || !entry) continue;
+            const bool original=ExecutableInModule(entry,::GetModuleHandleW(nullptr));
+            const auto injectorModule=::GetModuleHandleW(L"AnimationInjector.dll");
+            const bool injector=injectorModule && ExecutableInModule(entry,injectorModule);
+            std::ostringstream line;
+            line<<"HKX loader slot: "<<phase<<" slot="<<slot<<" owner="<<
+                (original?"SkyrimSE.exe":injector?"AnimationInjector.dll":"unknown")<<
+                " address=0x"<<std::hex<<entry;
+            Log(line.str());
+            if (initial && original) initialLoaderSlots[slot]=entry;
+            if (original) { ++native; if (initial || entry!=initialLoaderSlots[slot])
+                SnapshotLoaderEntry(entry,std::string(phase)+" slot "+std::to_string(slot)); }
+        }
+        Log("HKX loader stage 15: "+std::string(native?"PASS":"INCONCLUSIVE")+
+            " native vtable entries="+std::to_string(native)+
+            "; discovery only, no deserializer identified");
+    }
+
     void SnapshotNativeCode(const char* phase) {
         if (!nativeEnabled) return;
         struct Target { std::uint64_t id; const char* name; };
@@ -180,6 +226,7 @@ namespace {
         };
         const auto base = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
         Log(std::string("Native code snapshot: ") + phase);
+        TraceNativeLoader(phase,std::string_view(phase)=="PostLoad");
         for (const auto& target : targets) {
             const REL::Relocation<std::uintptr_t> function{REL::ID(target.id)};
             const auto address = function.address();
@@ -1190,6 +1237,43 @@ namespace {
         if (!released) Log("Sidecar registry: uncertain request retained in process-lifetime storage");
     }
 
+    // Read HKX bytes through the engine's resource stream, independently of
+    // native binding indices. Stream owns its resource handle via RAII.
+    // This is file access, not Havok object deserialization.
+    void ProbeIndependentHKX(const std::string& name) {
+        if (liveReload) return;
+        auto path=name;
+        std::replace(path.begin(),path.end(),'/',static_cast<char>(92));
+        auto lower=path;
+        std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        if (lower.starts_with("data\\meshes\\")) path.erase(0,5);
+        else if (!lower.starts_with("meshes\\")) path="meshes\\actors\\character\\"+path;
+        const fs::path resource(path);
+        if (resource.is_absolute() || resource.has_root_name() ||
+            std::any_of(resource.begin(),resource.end(),[](const auto& part){return part=="..";})) {
+            Log("HKX resource stage 16: SKIP unexpected resource path"); return;
+        }
+        std::array<unsigned char,64> header{};
+        bool opened=false,read=false;
+        {
+            RE::BSResourceNiBinaryStream stream(path.c_str());
+            opened=stream.good();
+            if (opened) read=stream.read(header.data(),static_cast<std::uint32_t>(header.size()));
+        }
+        Log("HKX resource stage 16: "+std::string(opened&&read?"PASS":"INCONCLUSIVE")+
+            " independent engine resource stream path="+path+
+            " opened="+std::to_string(opened)+" read64="+std::to_string(read)+
+            "; stream closed; no slot allocation");
+        if (!read) return;
+        constexpr std::array<unsigned char,8> magic{0x57,0xe0,0xe0,0x57,0x10,0xc0,0xc0,0x10};
+        const bool packfile=std::equal(magic.begin(),magic.end(),header.begin());
+        std::ostringstream bytes;
+        for (auto b:header) bytes<<std::hex<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(b)<<" ";
+        Log("HKX resource stage 17: "+std::string(packfile?"PASS":"INCONCLUSIVE")+
+            " packfile magic="+std::to_string(packfile)+" header="+bytes.str()+
+            "; no Havok object created");
+    }
+
     void ReleaseLiveProbe(const ale::BindingObservation& before) {
         if (!probeOwnReference || probeReleased ||
             before.set!=probeSet || before.wrapper!=probeWrapper ||
@@ -1211,7 +1295,7 @@ namespace {
         try { ProbeExtendedShadow(probeCharacter,CurrentProbeStorage().index,before); }
         catch (...) { Log("Sidecar shadow: allocation/observation failed"); }
         if (!liveReload) {
-            try { ReportBundleHeader(before); ProbeBindingOwnership(before); }
+            try { ProbeIndependentHKX(probeName); ReportBundleHeader(before); ProbeBindingOwnership(before); }
             catch (...) { Log("Sidecar ownership: INCONCLUSIVE exception; scoped references released"); }
         }
         auto* loader=reinterpret_cast<RE::AnimationFileManagerSingleton*>(address);
