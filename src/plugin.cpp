@@ -22,6 +22,9 @@
 #include "VirtualRegistry.h"
 #include "ExtendedIndex.h"
 #include "ClipSidecar.h"
+#include <RE/H/hkaAnimationBinding.h>
+#include <RE/H/hkRefPtr.h>
+#include <RE/H/hkReferencedObject.h>
 #include <RE/H/hkbClipGenerator.h>
 #include <RE/H/hkbContext.h>
 #include <RE/A/AnimationFileManagerSingleton.h>
@@ -56,7 +59,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -959,6 +962,68 @@ namespace {
     }
     // Release only the request submitted by this persistent dummy. A shared
     // native slot is never detached, overwritten, or marked reusable by ALE.
+    // Scoped strong-reference registry. Only the binding is owned: the
+    // native wrapper, array and graph remain borrowed and are NOT published.
+    // This runs before releasing our existing loader request under graph lock.
+    void ProbeBindingOwnership(const ale::BindingObservation& observed) {
+        if (!VerifyNativeReader() || !readerTelemetry ||
+            ::InterlockedCompareExchange(&readerTelemetry->hits,0,0)<=0) {
+            Log("Sidecar ownership stage 6: SKIP native lookup not verified"); return;
+        }
+        ale::BindingObservation current{};
+        LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&current);
+        if (current.state!=ale::Residency::resident || current.set!=observed.set ||
+            current.wrapper!=observed.wrapper || current.binding!=observed.binding ||
+            current.animation!=observed.animation || !current.binding || !current.animation) {
+            Log("Sidecar ownership stage 6: SKIP resident identity changed"); return;
+        }
+        auto* binding=reinterpret_cast<RE::hkaAnimationBinding*>(current.binding);
+        std::uint16_t flags=0;
+        std::int16_t baseline=0, acquired=0, released=0;
+        if (!ReadValue(current.binding+8,flags) || !(flags&0x7fff) ||
+            !ReadValue(current.binding+0xa,baseline) || baseline<=0 || baseline>=32760) {
+            Log("Sidecar ownership stage 6: SKIP reference header not eligible"); return;
+        }
+        // No additional allocation after attaching, except the registry
+        // insertion itself, which is exception safe through hkRefPtr RAII.
+        // The original loader request stays owned until this function exits.
+        bool owns=false, indexed=false, detached=false;
+        {
+            RE::hkRefPtr<RE::hkaAnimationBinding> hold(binding);
+            owns=hold.get()==binding && ReadValue(current.binding+0xa,acquired) &&
+                static_cast<int>(acquired)==static_cast<int>(baseline)+1;
+            if (owns) {
+                std::map<std::uint32_t,RE::hkRefPtr<RE::hkaAnimationBinding>> registry;
+                const auto [it,inserted]=registry.try_emplace(65536u,std::move(hold));
+                const auto found=registry.find(65536u);
+                std::uintptr_t animation=0;
+                std::int16_t during=0;
+                indexed=inserted && !hold && found!=registry.end() &&
+                    found->second.get()==binding && registry.find(0)==registry.end() &&
+                    registry.find(65535)==registry.end() &&
+                    ReadValue(current.binding+0x18,animation) && animation==current.animation &&
+                    ReadValue(current.binding+0xa,during) && during==acquired;
+                registry.clear();
+                detached=registry.empty() && !hold;
+            }
+        }
+        // The loader request is still held here, so the object should remain
+        // valid. Revalidate the live array before reading the reference count.
+        ale::BindingObservation after{};
+        LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&after);
+        const bool same=after.state==ale::Residency::resident && after.set==current.set &&
+            after.wrapper==current.wrapper && after.binding==current.binding &&
+            after.animation==current.animation;
+        const bool balanced=same && ReadValue(current.binding+0xa,released) && released==baseline;
+        Log("Sidecar ownership stage 6: "+std::string(owns?"PASS":"INCONCLUSIVE")+
+            " Havok hkRefPtr reference count "+std::to_string(baseline)+"->"+std::to_string(acquired));
+        Log("Sidecar ownership stage 7: "+std::string(!owns?"SKIP":indexed?"PASS":"FAIL")+
+            " scoped owning registry ID=65536; move transfers reference; native array unchanged");
+        Log("Sidecar ownership stage 8: "+std::string(owns&&indexed&&detached&&balanced?"PASS":"INCONCLUSIVE")+
+            " registry release count="+std::to_string(released)+" baseline="+std::to_string(baseline)+
+            "; loader request still held; no ownership retained across native Unload");
+    }
+
     void ReleaseLiveProbe(const ale::BindingObservation& before) {
         if (!probeOwnReference || probeReleased ||
             before.set!=probeSet || before.wrapper!=probeWrapper ||
@@ -979,6 +1044,10 @@ namespace {
         // The graph lock is held by the caller. Observe only; never retain pointers.
         try { ProbeExtendedShadow(probeCharacter,CurrentProbeStorage().index,before); }
         catch (...) { Log("Sidecar shadow: allocation/observation failed"); }
+        if (!liveReload) {
+            try { ProbeBindingOwnership(before); }
+            catch (...) { Log("Sidecar ownership: INCONCLUSIVE exception; scoped references released"); }
+        }
         probeReleased=true;
         const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&CurrentProbeContext());
         const auto priorState=CurrentProbeStorage().userData;
