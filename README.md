@@ -136,3 +136,6 @@ Verify exact live spline/binding vtables via CommonLibSSE-NG relocation IDs, sna
 
 ## v0.7.8
 Crash fix: remove all direct native sampling and frame-count calls introduced in 0.7.7. Runtime crash at C325D0+142 dereferenced a null transform-offset array loaded from spline object +0x78. Read-only diagnostics report native array headers and corresponding private fixup presence at offsets 0x58–0x98; these are candidate layout fields, not a verified full class definition. Stage 24 remains enabled, stages 25/26 remain skipped. No capacity increase. Build/runtime pending.
+
+## v0.7.9
+Stages 27–29: verify full/partial sampler executable entries and capture their machine code; compare native and private compressed payload and offset arrays byte-for-byte with bounded reads; inspect private block and float-block offset ranges, frame/block counts and mask bounds. Layout and block assumptions require runtime confirmation. No native sampling calls, no pose decoding, no finishing, no new slots or trampoline. Stage 25/26 still skipped. Build/runtime pending.

@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1422,6 +1422,103 @@ namespace {
                 <<" count="<<count<<" privateFixup="<<(edge!=privateData.edges.end());
             Log(line.str());
         }
+        // Full-track path discovery, not a call. CommonLib hkaAnimation
+        // vtable slots 3/4 are SampleTracks/SamplePartialTracks.
+        std::uintptr_t fullSampler=0,partialSampler=0;
+        const bool fullVerified=ReadValue(actualSpline+3*sizeof(void*),fullSampler) &&
+            ReadValue(actualSpline+4*sizeof(void*),partialSampler) &&
+            ExecutableInModule(fullSampler,exe) && ExecutableInModule(partialSampler,exe);
+        Log("HKX full-track stage 27: "+std::string(fullVerified?"PASS":"INCONCLUSIVE")+
+            " executable full/partial sampler entries; cache contract not established");
+        static bool fullCodeCaptured=false;
+        if(fullVerified && !fullCodeCaptured) {
+            fullCodeCaptured=true;
+            SnapshotLoaderEntry(fullSampler,"spline full-track sampler");
+            if(partialSampler!=fullSampler) SnapshotLoaderEntry(partialSampler,"spline partial-track sampler");
+        }
+        // Compare actual compressed byte payload, not just pointer presence.
+        // Layout inferred from verified native instructions and serialized
+        // fields. Only bounded copies of primitive arrays, no native calls.
+        const auto privateRange=[&](std::size_t off,std::size_t size) {
+            for(const auto& sec:parsed.sections)
+                if(off>=sec.start && off<=std::size_t(sec.start)+sec.local &&
+                    size<=std::size_t(sec.start)+sec.local-off) return true;
+            return false;
+        };
+        if(!privateRange(privateData.animation,0xb0)) {
+            Log("HKX full-track stage 28: SKIP spline header bounds"); return;
+        }
+        const auto* pa=privateData.bytes.data()+privateData.animation;
+        bool arraysMatch=true;
+        std::size_t compared=0;
+        for(const auto off:std::array<unsigned,5>{0x58,0x68,0x78,0x88,0x98}) {
+            const auto pc=ale::PackU32(pa+off+8);
+            const auto edge=privateData.edges.find(privateData.animation+off);
+            std::uintptr_t np=0;
+            std::uint32_t nc=0;
+            const bool got=ReadValue(current.animation+off,np) &&
+                ReadValue(current.animation+off+8,nc);
+            const auto stride=off==0x98?1u:4u;
+            const auto length=std::uint64_t(pc)*stride;
+            bool equal=false;
+            if(got && nc==pc && length<=ale::PackMax) {
+                if(!pc) equal=!np && edge==privateData.edges.end();
+                else if(np && edge!=privateData.edges.end() &&
+                    privateRange(edge->second,static_cast<std::size_t>(length))) {
+                    std::vector<unsigned char> nativeBytes(static_cast<std::size_t>(length));
+                    SIZE_T copied=0;
+                    equal=::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(np),
+                        nativeBytes.data(),nativeBytes.size(),&copied) &&
+                        copied==nativeBytes.size() &&
+                        std::equal(nativeBytes.begin(),nativeBytes.end(),
+                            privateData.bytes.data()+edge->second);
+                    if(equal) compared+=nativeBytes.size();
+                }
+            }
+            arraysMatch=arraysMatch&&equal;
+            std::ostringstream msg;
+            msg<<"HKX payload comparison +0x"<<std::hex<<off<<std::dec
+                <<" native/private count="<<nc<<"/"<<pc<<" bytes="<<length<<" equal="<<equal;
+            Log(msg.str());
+        }
+        Log("HKX full-track stage 28: "+std::string(arraysMatch?"PASS":"INCONCLUSIVE")+
+            " compressed payload and offset arrays matched bytes="+std::to_string(compared));
+        // Inspect block boundaries in the private byte stream. Individual
+        // track tables may legitimately be absent; block data is distinct.
+        const auto frames=ale::PackU32(pa+0x38),blocks=ale::PackU32(pa+0x3c);
+        const auto maxFrames=ale::PackU32(pa+0x40),mask=ale::PackU32(pa+0x44);
+        const auto blockCount=ale::PackU32(pa+0x60),floatBlockCount=ale::PackU32(pa+0x70);
+        const auto dataSize=ale::PackU32(pa+0xa0);
+        const auto blockEdge=privateData.edges.find(privateData.animation+0x58);
+        const auto floatEdge=privateData.edges.find(privateData.animation+0x68);
+        const auto dataEdge=privateData.edges.find(privateData.animation+0x98);
+        bool valid=frames>0 && blocks>0 && blocks<=100000 &&
+            maxFrames>=2 && maxFrames<=256 &&
+            blockCount==blocks && floatBlockCount==blocks &&
+            dataSize>0 && mask<=dataSize &&
+            std::uint64_t(mask)>=std::uint64_t(tracks)*4 &&
+            blockEdge!=privateData.edges.end() && floatEdge!=privateData.edges.end() &&
+            dataEdge!=privateData.edges.end() &&
+            privateRange(blockEdge->second,std::size_t(blocks)*4) &&
+            privateRange(floatEdge->second,std::size_t(blocks)*4) &&
+            privateRange(dataEdge->second,dataSize);
+        if(valid) {
+            const auto* bo=privateData.bytes.data()+blockEdge->second;
+            const auto* fo=privateData.bytes.data()+floatEdge->second;
+            for(std::uint32_t i=0;i<blocks;++i) {
+                const auto start=ale::PackU32(bo+i*4);
+                const auto end=i+1<blocks?ale::PackU32(bo+(i+1)*4):dataSize;
+                const auto floats=ale::PackU32(fo+i*4);
+                if(start>=end || end>dataSize || mask>end-start || floats>end-start) {
+                    valid=false;break;
+                }
+            }
+        }
+        Log("HKX full-track stage 29: "+std::string(valid?"PASS":"INCONCLUSIVE")+
+            " frames="+std::to_string(frames)+" blocks="+std::to_string(blocks)+
+            " maxFrames="+std::to_string(maxFrames)+" maskBytes="+std::to_string(mask)+
+            " compressedBytes="+std::to_string(dataSize)+
+            "; block bounds only, no pose decoding");
         Log("HKX native sampling baseline: SKIP direct sampling removed after null offset-array crash");
         Log("HKX sampling stage 26: SKIP no verified independent sampler; read-only diagnostics");
 
