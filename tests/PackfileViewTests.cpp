@@ -12,5 +12,20 @@ int main(){
     if(ale::InspectPack(b,true).tables)return 2;
     b[108]=16;b.resize(127);
     if(ale::InspectPack(b,true).fixups)return 3;
+    // Isolated valid relocation and rejection of duplicate pointer sources.
+    std::vector<unsigned char> raw(128,0);
+    ale::PackView v;
+    v.fixups=true;v.extent=128;
+    v.sections.push_back({"__data__",64,64,64,64,64,64,64});
+    v.pointers.push_back({64,80});
+    auto relocated=ale::RelocatePack(raw,v);
+    if(!relocated.relocated||relocated.linked)return 4;
+    std::uintptr_t ptr=0;
+    std::memcpy(&ptr,relocated.bytes.data()+64,8);
+    if(ptr!=reinterpret_cast<std::uintptr_t>(relocated.bytes.data()+80))return 5;
+    v.pointers.push_back({64,88});
+    if(ale::RelocatePack(raw,v).relocated)return 6;
+    v.pointers.pop_back();raw[64]=1;
+    if(ale::RelocatePack(raw,v).relocated)return 7;
     return 0;
 }

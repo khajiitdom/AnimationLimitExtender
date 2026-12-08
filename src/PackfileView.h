@@ -6,15 +6,22 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <utility>
+#include <cmath>
 namespace ale {
 struct PackSection {
     std::string tag;
     std::uint32_t start=0,local=0,global=0,virt=0,exports=0,imports=0,end=0;
 };
+struct PackFixup { std::size_t source,target; };
+struct PackObject { std::size_t offset; std::string name; };
 struct PackView {
     std::vector<PackSection> sections;
     std::size_t locals=0,globals=0,virtuals=0;
     std::vector<std::string> classes;
+    std::vector<PackFixup> pointers;
+    std::vector<PackObject> objects;
     std::string error;
     std::size_t extent=0;
     bool tables=false,fixups=false;
@@ -78,6 +85,8 @@ inline PackView InspectPack(const std::vector<unsigned char>& b,bool full) {
                 const auto targetSection=kind==0?i:PackU32(p+4);
                 const auto to=PackU32(p+(kind==0?4:8));
                 if(!valid(i,from,8) || !valid(targetSection,to,1)) return fail("fixup target/source bounds");
+                if(kind<2) out.pointers.push_back({std::size_t(t.start)+from,
+                    std::size_t(out.sections[targetSection].start)+to});
                 if(kind==0) ++out.locals;
                 else if(kind==1) ++out.globals;
                 else {
@@ -88,6 +97,7 @@ inline PackView InspectPack(const std::vector<unsigned char>& b,bool full) {
                     const auto* z=std::find(str,limit,0);
                     if(z==limit || z==str || z-str>256) return fail("virtual class string");
                     std::string name(reinterpret_cast<const char*>(str),reinterpret_cast<const char*>(z));
+                    out.objects.push_back({std::size_t(t.start)+from,name});
                     if(std::find(out.classes.begin(),out.classes.end(),name)==out.classes.end() && out.classes.size()<64)
                         out.classes.push_back(std::move(name));
                 }
@@ -97,5 +107,96 @@ inline PackView InspectPack(const std::vector<unsigned char>& b,bool full) {
         }
     }
     out.fixups=true; return out;
+}
+
+struct PackRelocated {
+    std::vector<unsigned char> bytes;
+    std::map<std::size_t,std::size_t> edges;
+    std::string error;
+    bool relocated=false, linked=false;
+    std::size_t binding=0,animation=0;
+    std::uint32_t type=0,tracks=0,floatTracks=0,transformMap=0,floatMap=0;
+    float duration=0;
+    unsigned char blend=0;
+    PackRelocated()=default;
+    PackRelocated(const PackRelocated&)=delete;
+    PackRelocated& operator=(const PackRelocated&)=delete;
+    PackRelocated(PackRelocated&&)=default;
+    PackRelocated& operator=(PackRelocated&&)=default;
+};
+// Private, non-executable data only. Never cast these bytes to Havok
+// objects, never set vtables, never call virtual methods or destructors.
+inline PackRelocated RelocatePack(const std::vector<unsigned char>& original,const PackView& p) {
+    PackRelocated out;
+    auto fail=[&](const char* why){out.error=why;return std::move(out);};
+    if(!p.fixups || original.size()!=p.extent || sizeof(std::uintptr_t)!=8)
+        return fail("unverified packfile");
+    for(const auto& s:p.sections)
+        if(s.exports!=s.imports || s.imports!=s.end) return fail("external symbols unsupported");
+    const auto valid=[&](std::size_t offset,std::size_t size){
+        for(const auto& s:p.sections)
+            if(offset>=s.start && offset<=std::size_t(s.start)+s.local &&
+                size<=std::size_t(s.start)+s.local-offset) return true;
+        return false;
+    };
+    for(const auto& e:p.pointers) {
+        if(!valid(e.source,8)||!valid(e.target,1)||e.source%8)
+            return fail("pointer source alignment/range");
+        auto [it,inserted]=out.edges.emplace(e.source,e.target);
+        if(!inserted) return fail("duplicate pointer source");
+        if(it!=out.edges.begin() && std::prev(it)->first+8>e.source)
+            return fail("overlapping pointers");
+        auto next=std::next(it);
+        if(next!=out.edges.end() && e.source+8>next->first)
+            return fail("overlapping pointers");
+        if(!std::all_of(original.data()+e.source,original.data()+e.source+8,
+            [](unsigned char c){return c==0;})) return fail("nonzero serialized pointer");
+    }
+    for(const auto& obj:p.objects) {
+        if(!valid(obj.offset,8)) return fail("object range");
+        if(out.edges.contains(obj.offset)) return fail("vtable/pointer overlap");
+    }
+    out.bytes=original;
+    for(const auto& [from,to]:out.edges) {
+        const auto ptr=reinterpret_cast<std::uintptr_t>(out.bytes.data()+to);
+        std::memcpy(out.bytes.data()+from,&ptr,8);
+    }
+    for(const auto& [from,to]:out.edges) {
+        std::uintptr_t ptr=0;
+        std::memcpy(&ptr,out.bytes.data()+from,8);
+        if(ptr!=reinterpret_cast<std::uintptr_t>(out.bytes.data()+to))
+            return fail("relocated pointer mismatch");
+    }
+    out.relocated=true;
+    // Exactly one binding and one spline animation; do not generalize
+    // to multi-animation containers or other formats.
+    std::size_t nb=0,na=0;
+    for(const auto& obj:p.objects) {
+        if(obj.name=="hkaAnimationBinding") {out.binding=obj.offset;++nb;}
+        if(obj.name=="hkaSplineCompressedAnimation") {out.animation=obj.offset;++na;}
+    }
+    if(nb!=1 || na!=1 || !valid(out.binding,0x48)||!valid(out.animation,0x38))
+        return fail("unsupported binding/animation layout");
+    const auto edge=out.edges.find(out.binding+0x18);
+    if(edge==out.edges.end() || edge->second!=out.animation)
+        return fail("binding animation link mismatch");
+    const auto* a=out.bytes.data()+out.animation;
+    const auto* b=out.bytes.data()+out.binding;
+    out.type=PackU32(a+0x10);
+    std::memcpy(&out.duration,a+0x14,4);
+    out.tracks=PackU32(a+0x18);out.floatTracks=PackU32(a+0x1c);
+    out.transformMap=PackU32(b+0x28);out.floatMap=PackU32(b+0x38);out.blend=b[0x40];
+    if(!std::isfinite(out.duration)||out.duration<=0||out.tracks>65535||
+        out.floatTracks>65535||out.transformMap>65535||out.floatMap>65535||out.blend>1)
+        return fail("invalid scalar metadata");
+    const auto mapValid=[&](std::size_t from,std::uint32_t n){
+        if(!n)return true;
+        auto it=out.edges.find(from);
+        return it!=out.edges.end()&&valid(it->second,std::size_t(n)*2);
+    };
+    if(!mapValid(out.binding+0x20,out.transformMap)||!mapValid(out.binding+0x30,out.floatMap))
+        return fail("track map range");
+    out.linked=true;
+    return out;
 }
 }

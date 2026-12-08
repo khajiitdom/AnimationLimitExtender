@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1267,7 +1267,7 @@ namespace {
     // Read HKX bytes through the engine's resource stream, independently of
     // native binding indices. Stream owns its resource handle via RAII.
     // This is file access, not Havok object deserialization.
-    void ProbeIndependentHKX(const std::string& name) {
+    void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
         auto path=name;
         std::replace(path.begin(),path.end(),'/',static_cast<char>(92));
@@ -1330,6 +1330,49 @@ namespace {
             " virtual="+std::to_string(parsed.virtuals)+" reason="+parsed.error+
             "; no fixups applied");
         for (const auto& name:parsed.classes) Log("HKX virtual class: "+name);
+        if (!parsed.fixups) return;
+        const auto privateData=ale::RelocatePack(data,parsed);
+        Log("HKX reconstruction stage 21: "+std::string(privateData.relocated?"PASS":"INCONCLUSIVE")+
+            " private pointer fixups="+std::to_string(privateData.edges.size())+
+            " reason="+privateData.error+"; no vtable installation");
+        Log("HKX reconstruction stage 22: "+std::string(!privateData.relocated?"SKIP":privateData.linked?"PASS":"INCONCLUSIVE")+
+            " binding offset="+std::to_string(privateData.binding)+
+            " animation offset="+std::to_string(privateData.animation)+
+            " reason="+privateData.error);
+        if (!privateData.linked) return;
+        ale::BindingObservation current{};
+        LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&current);
+        if (current.state!=ale::Residency::resident || current.set!=native.set ||
+            current.wrapper!=native.wrapper || current.binding!=native.binding ||
+            current.animation!=native.animation) {
+            Log("HKX reconstruction stage 23: SKIP native identity changed"); return;
+        }
+        std::uint32_t type=0,tracks=0,floatTracks=0,transformMap=0,floatMap=0;
+        float duration=0;
+        unsigned char blend=0;
+        const bool readNative=ReadValue(current.animation+0x10,type) &&
+            ReadValue(current.animation+0x14,duration) &&
+            ReadValue(current.animation+0x18,tracks) &&
+            ReadValue(current.animation+0x1c,floatTracks) &&
+            ReadValue(current.binding+0x28,transformMap) &&
+            ReadValue(current.binding+0x38,floatMap) &&
+            ReadValue(current.binding+0x40,blend);
+        const bool match=readNative && type==privateData.type &&
+            std::isfinite(duration) && std::abs(duration-privateData.duration)<0.00001f &&
+            tracks==privateData.tracks && floatTracks==privateData.floatTracks &&
+            transformMap==privateData.transformMap && floatMap==privateData.floatMap &&
+            blend==privateData.blend;
+        Log("HKX reconstruction stage 23: "+std::string(match?"PASS":"INCONCLUSIVE")+
+            " scalar layout comparison nativeRead="+std::to_string(readNative)+
+            " type="+std::to_string(type)+"/"+std::to_string(privateData.type)+
+            " duration="+std::to_string(duration)+"/"+std::to_string(privateData.duration)+
+            " tracks="+std::to_string(tracks)+"/"+std::to_string(privateData.tracks)+
+            " floatTracks="+std::to_string(floatTracks)+"/"+std::to_string(privateData.floatTracks)+
+            " transformMap="+std::to_string(transformMap)+"/"+std::to_string(privateData.transformMap)+
+            " floatMap="+std::to_string(floatMap)+"/"+std::to_string(privateData.floatMap)+
+            " blend="+std::to_string(blend)+"/"+std::to_string(privateData.blend)+
+            "; native/private; not a playable Havok object");
+
 
     }
 
@@ -1354,7 +1397,7 @@ namespace {
         try { ProbeExtendedShadow(probeCharacter,CurrentProbeStorage().index,before); }
         catch (...) { Log("Sidecar shadow: allocation/observation failed"); }
         if (!liveReload) {
-            try { ProbeIndependentHKX(probeName); ReportBundleHeader(before); ProbeBindingOwnership(before); }
+            try { ProbeIndependentHKX(probeName,before); ReportBundleHeader(before); ProbeBindingOwnership(before); }
             catch (...) { Log("Sidecar ownership: INCONCLUSIVE exception; scoped references released"); }
         }
         auto* loader=reinterpret_cast<RE::AnimationFileManagerSingleton*>(address);

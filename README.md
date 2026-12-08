@@ -124,3 +124,6 @@ Independent HKX access and native loader discovery. Capture actual AnimationFile
 
 ## v0.7.4
 Read-only v8 little-endian 64-bit HKX section/fixup parser, bounded to 32 MiB declared extent and 32 sections. Validate section ranges, local/global/virtual fixup endpoints and padding, report class names. Follow exact direct call signatures from v0.7.3 native loader snapshots for candidate code discovery. Stages 18–20; no fixups applied, no deserializer calls, no new native slots or trampoline. Parser layout hypothesis requires runtime confirmation; no playback or capacity increase. Build/runtime pending.
+
+## v0.7.5
+Stages 21–23: private local/global pointer relocation, exact single binding-to-spline-animation link from virtual class records, scalar metadata comparison against the resident native binding. Reject external symbols, overlapping/duplicate or nonzero serialized pointer fields, unsupported layout. No virtual fixups, vtable writes, Havok object construction, playback, native registration or capacity increase. Private buffer is destroyed after test; never published. Build/runtime pending.
