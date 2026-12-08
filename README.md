@@ -130,3 +130,6 @@ Stages 21–23: private local/global pointer relocation, exact single binding-to
 
 ## v0.7.6
 Correct overbroad finish-record/vptr overlap check: finish records need not describe polymorphic objects. Preserve overlap rejection for known polymorphic binding, spline animation and default animated reference frame; other classes remain opaque bytes, with exact overlap class/offset/target diagnostics. No vtable installation or finishing calls. Regression tests cover allowed container overlap, rejected binding/animation overlap, synthetic linked graph and wrong target. Stages 21–23 remain automatic. Build/runtime pending; no capacity increase.
+
+## v0.7.7
+Verify exact live spline/binding vtables via CommonLibSSE-NG relocation IDs, snapshot native individual-transform sampling and frame-count function code, validate private pointer isolation, and sample three tracks from the actual resident native animation at two times, repeating one time for deterministic baseline. Stage 24 verification; stage 25 finishing and stage 26 independent sampling deliberately SKIP until complete spline layout and finishing ABI are verified. Native baseline uses the documented individual-track API with no cache, while loader request remains held. No fabricated C++ object or vtable writes, no additional hook or trampoline, no capacity increase. Build/runtime pending.

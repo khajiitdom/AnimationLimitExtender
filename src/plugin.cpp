@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1373,6 +1373,74 @@ namespace {
             " floatMap="+std::to_string(floatMap)+"/"+std::to_string(privateData.floatMap)+
             " blend="+std::to_string(blend)+"/"+std::to_string(privateData.blend)+
             "; native/private; not a playable Havok object");
+        if (!match) return;
+        const REL::Relocation<std::uintptr_t> splineVT{RE::VTABLE_hkaSplineCompressedAnimation[0]};
+        const REL::Relocation<std::uintptr_t> bindingVT{RE::VTABLE_hkaAnimationBinding[0]};
+        std::uintptr_t actualSpline=0,actualBinding=0,sampler=0,frameCount=0;
+        const auto exe=::GetModuleHandleW(nullptr);
+        const bool verified=ReadValue(current.animation,actualSpline) &&
+            ReadValue(current.binding,actualBinding) &&
+            actualSpline==splineVT.address() && actualBinding==bindingVT.address() &&
+            ReadValue(actualSpline+6*sizeof(void*),sampler) &&
+            ReadValue(actualSpline+8*sizeof(void*),frameCount) &&
+            ExecutableInModule(sampler,exe) && ExecutableInModule(frameCount,exe);
+        Log("HKX sampling stage 24: "+std::string(verified?"PASS":"INCONCLUSIVE")+
+            " native spline/binding vtables and individual-transform sampler verified");
+        if (!verified) return;
+        // Inspect the native sampling function for subsequent ABI review.
+        // Do not invoke it with a fabricated C++ object.
+        static bool sampledCode=false;
+        if (!sampledCode) {
+            sampledCode=true;
+            SnapshotLoaderEntry(sampler,"spline individual transform sampler");
+            SnapshotLoaderEntry(frameCount,"spline original frame count");
+        }
+        // Check that the private payload's pointer graph does not depend on
+        // native object addresses. No native vptr installed and no finishing.
+        bool independent=true;
+        for (const auto& [from,to]:privateData.edges) {
+            std::uintptr_t ptr=0;
+            std::memcpy(&ptr,privateData.bytes.data()+from,8);
+            independent=independent && ptr==reinterpret_cast<std::uintptr_t>(privateData.bytes.data()+to);
+        }
+        Log("HKX sampling stage 25: SKIP object finishing ABI not verified; private pointer isolation="+
+            std::string(independent?"PASS":"FAIL"));
+        if (!independent || tracks==0 || tracks>4096 || type!=5) return;
+        // Real native object, held by the current loader request under
+        // the existing graph lock. Individual-track API requires no cache.
+        // No private buffer is passed to Havok.
+        const auto* animation=reinterpret_cast<const RE::hkaAnimation*>(current.animation);
+        const auto frames=animation->GetNumOriginalFrames();
+        if (frames<=0 || frames>1000000) {
+            Log("HKX sampling stage 26: SKIP implausible original frame count"); return;
+        }
+        const std::array<std::uint16_t,3> ids{0,static_cast<std::uint16_t>(tracks/2),
+            static_cast<std::uint16_t>(tracks-1)};
+        alignas(16) std::array<RE::hkQsTransform,3> first{},second{},later{};
+        const float time=duration*0.25f;
+        animation->SampleIndividualTransformTracks(time,ids.data(),3,first.data());
+        animation->SampleIndividualTransformTracks(time,ids.data(),3,second.data());
+        animation->SampleIndividualTransformTracks(duration*0.75f,ids.data(),3,later.data());
+        bool finite=true,repeat=true;
+        float maxDelta=0;
+        for (std::size_t n=0;n<ids.size();++n) {
+            std::array<float,12> a{},b{},c{};
+            std::memcpy(a.data(),&first[n],sizeof(first[n]));
+            std::memcpy(b.data(),&second[n],sizeof(second[n]));
+            std::memcpy(c.data(),&later[n],sizeof(later[n]));
+            // Ignore SIMD padding lanes for translation and scale.
+            for (unsigned lane=0;lane<12;++lane) {
+                if(lane==3 || lane==11) continue;
+                finite=finite && std::isfinite(a[lane]) && std::isfinite(b[lane]) && std::isfinite(c[lane]);
+                repeat=repeat && std::abs(a[lane]-b[lane])<0.00001f;
+                maxDelta=std::max(maxDelta,std::abs(a[lane]-c[lane]));
+            }
+        }
+        Log("HKX native sampling baseline: "+std::string(finite&&repeat?"PASS":"INCONCLUSIVE")+
+            " frames="+std::to_string(frames)+" tracks=3 repeated time="+std::to_string(time)+
+            " max time-varying component delta="+std::to_string(maxDelta));
+        Log("HKX sampling stage 26: SKIP independent object unavailable; native baseline only");
+
 
 
     }
