@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -578,6 +578,17 @@ namespace {
         return true;
     }
 
+    struct ActivationScope {
+        ale::ClipSidecar::Identity key{};
+        std::uint16_t source=0xffff;
+        std::uint32_t testID=0;
+    };
+    thread_local const ActivationScope* activeScope=nullptr;
+    struct ActivationScopeGuard {
+        const ActivationScope* previous;
+        explicit ActivationScopeGuard(const ActivationScope* scope):previous(activeScope){activeScope=scope;}
+        ~ActivationScopeGuard(){activeScope=previous;}
+    };
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
         // Installed only after the previous function has been published.
@@ -606,13 +617,30 @@ namespace {
                     " scope="+std::to_string(key.scope)+"; diagnostic only");
             }
         } catch (...) {}
-        // Retire BEFORE calling the chained function: it can replace, clone or
-        // destroy clip state. Never use a pointer-based association after it.
-        sidecar.retire();
-        if (attached && sidecar.resolve(key,native)) {
-            try { Log("Clip sidecar: retirement FAIL"); } catch (...) {}
+        // Publish only a call-scoped numeric identity to this thread.
+        // Never publish a binding pointer or change the reader descriptor.
+        // No engine dereference is made through this scope after the call.
+        const ActivationScope scope{key,native,65536u+native};
+        const auto* prior=activeScope;
+        if(attached){
+            try {Log("HKX live stage 88: PASS real activation identity native="+
+                std::to_string(native)+" scope="+std::to_string(key.scope));}catch(...){}
         }
-        original(clip, context);
+        {
+            ActivationScopeGuard guard(attached?&scope:nullptr);
+            if(attached){
+                const auto match=sidecar.resolve(scope.key,scope.source);
+                try {Log("HKX live stage 89: "+std::string(activeScope==&scope&&match&&
+                    match->extended==scope.testID?"PASS":"INCONCLUSIVE")+
+                    " thread-local diagnostic ID only; no real replacement selection");}catch(...){}
+            }
+            original(clip, context);
+        }
+        sidecar.retire();
+        if(attached){
+            try {Log("HKX live stage 91: "+std::string(activeScope==prior&&!sidecar.resolve(key,native)?"PASS":"INCONCLUSIVE")+
+                " activation-scope retirement only; not clip deactivation ownership");}catch(...){}
+        }
         try {
             Log("Activate sample " + std::to_string(sample) + ": before={" + before +
                 "} after={" + ObserveBinding(clip, context) + "}");
@@ -1352,7 +1380,26 @@ namespace {
         for(auto b:bytes)h=(h^b)*1099511628211ULL;
         return h;
     }
+    struct alignas(16) IndependentControlView {
+        std::shared_ptr<const IndependentPayload> owner;
+        std::array<std::uintptr_t,9> vt{};
+        alignas(16) std::array<unsigned char,0xb0> animation{};
+        alignas(16) std::array<unsigned char,0x48> binding{};
+        explicit IndependentControlView(std::shared_ptr<const IndependentPayload> p):owner(std::move(p)) {
+            vt=owner->vt;vt[4]=owner->partial;
+            animation=owner->view;binding=owner->bindingView;
+            const auto table=reinterpret_cast<std::uintptr_t>(vt.data());
+            const auto anim=reinterpret_cast<std::uintptr_t>(animation.data());
+            std::memcpy(animation.data(),&table,8);
+            std::memcpy(binding.data()+0x18,&anim,8);
+        }
+        IndependentControlView(const IndependentControlView&)=delete;
+        IndependentControlView& operator=(const IndependentControlView&)=delete;
+    };
+    std::unique_ptr<IndependentControlView> independentViews[2];
     bool nativeControlPassed[2]{};
+    bool multiFramePassed[2]{};
+
     bool ControlCodeMatches(std::uintptr_t address,std::size_t size,std::uint32_t expected) {
         if(!size||size>0x400||!ExecutableInModule(address,::GetModuleHandleW(nullptr))||
             !ExecutableInModule(address+size-1,::GetModuleHandleW(nullptr)))return false;
@@ -1466,6 +1513,83 @@ namespace {
         equal=equal&&j==payload.expected.size();
         Log("HKX control stage 79: "+std::string(equal?"PASS":"INCONCLUSIVE")+mode+" control-mediated sampling");
         Log("HKX control stage 80: "+std::string(equal?"PASS":"INCONCLUSIVE")+mode+" pose components="+std::to_string(j));
+        // Exercise continuous time update only on the verified independent
+        // control with empty listener arrays. No graph callbacks or tasks.
+        if(independent&&equal) {
+            const auto update=base+0xbd9440,full=base+0xc32280,fullBridge=base+0xbe0a60;
+            const bool updateCode=ControlCodeMatches(update,0x308,0xdff88dedu);
+            const bool fullCode=ControlCodeMatches(full,43,0x6ce40e5bu)&&
+                ControlCodeMatches(fullBridge,43,0x63adea3du);
+            std::uintptr_t fullSlot=0;
+            const bool fullDispatch=fullCode&&ReadValue(vt+24,fullSlot)&&fullSlot==full;
+            float duration=0;
+            ReadValue(animation+0x14,duration);
+            if(updateCode&&fullDispatch&&std::isfinite(duration)&&duration>0.1f&&emptyListeners&&
+                getWord(0x5c)==0x3f800000u&&getWord(0x9c)==0&&getWord(0xa0)==0) {
+                using Update=void(*)(void*,float);
+                using FullBridge=void(*)(void*,RE::hkQsTransform*,float*,void*);
+                using Partial=void(*)(const void*,float,std::int32_t,RE::hkQsTransform*,std::int32_t,float*,void*);
+                std::vector<Pose> direct(payload.tracks+2);
+                std::vector<float> directFloat(payload.floats+8);
+                bool advances=true,matched=true,fullMatched=true;
+                float last=payload.time;
+                const float dt=std::min(1.0f/60.0f,(duration-last)/64.0f);
+                unsigned completed=0;
+                Log("HKX control stage 85: BEGIN bounded 32-step native time update");
+                for(unsigned frame=0;frame<32;++frame) {
+                    reinterpret_cast<Update>(update)(control,dt);
+                    float now=0;std::memcpy(&now,control+0x10,4);
+                    const bool step=std::isfinite(now)&&now>last&&now<duration&&
+                        std::abs(now-(last+dt))<0.0001f&&getPtr(0x38)==binding&&
+                        getWord(0xb0)==0&&getWord(0x48)==0;
+                    if(!step){advances=false;break;}
+                    last=now;
+                    auto reset=[&](auto& p,auto& fl){
+                        std::memset(p.data(),0xa5,p.size()*48);
+                        std::memset(fl.data(),0xa5,fl.size()*4);
+                        for(std::size_t i=1;i<=payload.tracks;++i)std::memset(&p[i],0xff,48);
+                        for(std::size_t i=4;i<4+payload.floats;++i)fl[i]=std::numeric_limits<float>::quiet_NaN();
+                    };
+                    auto compareFrames=[&](){
+                        bool ok=guard(&poses.front(),48)&&guard(&poses.back(),48)&&
+                            guard(&direct.front(),48)&&guard(&direct.back(),48)&&
+                            guard(floats.data(),16)&&guard(floats.data()+floats.size()-4,16)&&
+                            guard(directFloat.data(),16)&&guard(directFloat.data()+directFloat.size()-4,16);
+                        for(std::size_t i=1;i<=payload.tracks;++i){
+                            std::array<float,12> a{},b{};
+                            std::memcpy(a.data(),&poses[i],48);std::memcpy(b.data(),&direct[i],48);
+                            for(unsigned k=0;k<12;++k)if(k!=3&&k!=11)
+                                ok=ok&&std::isfinite(a[k])&&std::isfinite(b[k])&&std::abs(a[k]-b[k])<=0.00001f;
+                        }
+                        for(std::size_t i=4;i<4+payload.floats;++i)
+                            ok=ok&&std::isfinite(floats[i])&&std::isfinite(directFloat[i])&&
+                                std::abs(floats[i]-directFloat[i])<=0.00001f;
+                        return ok;
+                    };
+                    reset(direct,directFloat);reset(poses,floats);
+                    reinterpret_cast<Partial>(payload.partial)(reinterpret_cast<const void*>(animation),now,
+                        static_cast<std::int32_t>(payload.tracks),&direct[1].value,
+                        static_cast<std::int32_t>(payload.floats),directFloat.data()+4,nullptr);
+                    reinterpret_cast<Bridge>(bridge)(control,static_cast<std::int32_t>(payload.tracks),&poses[1].value,
+                        static_cast<std::int32_t>(payload.floats),floats.data()+4,nullptr);
+                    matched=matched&&compareFrames();
+                    reset(poses,floats);
+                    reinterpret_cast<FullBridge>(fullBridge)(control,&poses[1].value,floats.data()+4,nullptr);
+                    fullMatched=fullMatched&&compareFrames();
+                    ++completed;
+                    if(!matched||!fullMatched)break;
+                }
+                const bool all=advances&&matched&&fullMatched&&completed==32;
+                multiFramePassed[activeLiveProbe]=all;
+                Log("HKX control stage 85: "+std::string(advances&&completed==32?"PASS":"INCONCLUSIVE")+
+                    " time advancement frames="+std::to_string(completed));
+                Log("HKX control stage 86: "+std::string(matched&&completed==32?"PASS":"INCONCLUSIVE")+
+                    " direct/partial bridge pose equivalence");
+                Log("HKX control stage 87: "+std::string(fullMatched&&completed==32?"PASS":"INCONCLUSIVE")+
+                    " full-track virtual dispatch; no live graph");
+            } else Log("HKX control stages 85-87: SKIP update/full dispatch gate code="+
+                std::to_string(updateCode)+" full="+std::to_string(fullDispatch));
+        }
         // Null assignment skips the weight resizing path. Dtor frees the
         // still-owned arrays. Never invoke a deleting destructor.
         reinterpret_cast<Assign>(assign)(control,nullptr);
@@ -1544,14 +1668,15 @@ namespace {
         }
         // Stable local ABI views; install the exact partial sampler in slot 4
         // of a private table, never publish a synthetic vtable to live graph.
-        auto vt=payload->vt;vt[4]=payload->partial;
-        alignas(16) auto view=payload->view;
-        alignas(16) auto bindingView=payload->bindingView;
-        const auto table=reinterpret_cast<std::uintptr_t>(vt.data());
-        const auto animation=reinterpret_cast<std::uintptr_t>(view.data());
-        std::memcpy(view.data(),&table,8);
-        std::memcpy(bindingView.data()+0x18,&animation,8);
-        const bool independentOK=ProbeNativeControl(*payload,reinterpret_cast<std::uintptr_t>(bindingView.data()),true);
+        auto owned=std::make_unique<IndependentControlView>(payload);
+        if(ControlCodeMatches(base+0xc32280,43,0x6ce40e5bu))owned->vt[3]=base+0xc32280;
+        const auto address=reinterpret_cast<std::uintptr_t>(owned.get());
+        independentViews[activeLiveProbe]=std::move(owned);
+        const bool stable=reinterpret_cast<std::uintptr_t>(independentViews[activeLiveProbe].get())==address;
+        Log("HKX control stage 84: "+std::string(stable?"PASS":"INCONCLUSIVE")+
+            " stable heap-owned ABI view retained across phases; control itself isolated");
+        const bool independentOK=stable&&ProbeNativeControl(*payload,
+            reinterpret_cast<std::uintptr_t>(independentViews[activeLiveProbe]->binding.data()),true);
         Log("HKX control stage 81: "+std::string(independentOK?"PASS":"INCONCLUSIVE")+
             " extended ID="+std::to_string(id)+" isolated control with private binding after native unload");
         const bool unchanged=PayloadDigest(payload->pack.bytes)==payload->digest&&
@@ -1579,6 +1704,14 @@ namespace {
             !independentRegistry.acquire(independentGeneration,999999);
         const bool bindingLifetime=survives&&retired&&a&&b&&a->bindingReady&&b->bindingReady&&
             a->wrapperView.data()!=b->wrapperView.data();
+        const bool stableViews=independentViews[0]&&independentViews[1]&&
+            independentViews[0]->owner==a&&independentViews[1]->owner==b&&
+            independentViews[0]->animation.data()!=independentViews[1]->animation.data();
+        Log("HKX live stage 90: SKIP live graph publication; annotation/root motion/virtual lifetime unverified; isolated multi-frame="+
+            std::to_string(multiFramePassed[0]&&multiFramePassed[1]));
+        independentViews[0].reset();independentViews[1].reset();
+        Log("HKX control stage 84 final: "+std::string(stableViews?"PASS":"INCONCLUSIVE")+
+            " both stable views retained until suite retirement");
         std::weak_ptr<const IndependentPayload> weakA=a,weakB=b;
         a.reset();b.reset();
         Log("HKX binding stage 58: "+std::string(bindingLifetime&&weakA.expired()&&weakB.expired()?"PASS":"INCONCLUSIVE")+
