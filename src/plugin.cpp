@@ -56,7 +56,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.5 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.6 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -302,6 +302,7 @@ namespace {
             (flushed?"ok":"FAILED")+" protection restore="+(restored?"ok":"FAILED")+
             "; native producer unchanged; no extended playback");
     }
+    bool VerifyNativeReader();
     void VerifyActivationWidening() {
         if (!activationWidened) return;
         const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
@@ -310,7 +311,108 @@ namespace {
         const bool ok=::ReadProcessMemory(::GetCurrentProcess(),
             reinterpret_cast<const void*>(fn.address()+0x160),actual.data(),actual.size(),&n) &&
             n==actual.size() && actual==ActivationLookupWidened();
-        Log("Sidecar native widening: DataLoaded "+std::string(ok?"VERIFIED":"CHANGED/UNKNOWN; no reapply"));
+        Log("Sidecar native widening: DataLoaded "+std::string((ok||VerifyNativeReader())?"VERIFIED":"CHANGED/UNKNOWN; no reapply"));
+    }
+
+    // Native reader interception: replay the entire overwritten instruction
+    // pair, capture the selected index AFTER replacement selection, then resume
+    // at the original bounds check. No C++ calls, no new stack frame.
+    // Private aligned telemetry lives in the SKSE trampoline allocation.
+    struct alignas(8) ReaderTelemetry {
+        volatile LONG hits;
+        volatile LONG selected;
+    };
+    ReaderTelemetry* readerTelemetry=nullptr;
+    std::uintptr_t readerStub=0;
+    bool readerInstalled=false;
+    std::array<unsigned char,29> ReaderPatchedBlock() {
+        auto bytes=ActivationLookupWidened();
+        bytes[0]=0xe9;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        const auto displacement=static_cast<std::int32_t>(
+            static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(fn.address()+0x165));
+        std::memcpy(bytes.data()+1,&displacement,4);
+        bytes[5]=bytes[6]=bytes[7]=0x90;
+        return bytes;
+    }
+    void InstallNativeReader() {
+        if (!nativeEnabled || !activationWidened || readerInstalled) return;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        const auto block=fn.address()+0x160;
+        std::array<unsigned char,29> actual{};
+        SIZE_T n=0;
+        if ((block&7) || !::ReadProcessMemory(::GetCurrentProcess(),
+            reinterpret_cast<const void*>(block),actual.data(),actual.size(),&n) ||
+            n!=actual.size() || actual!=ActivationLookupWidened()) {
+            Log("Sidecar batch stage 1: SKIP reader block mismatch"); return;
+        }
+        auto& trampoline=SKSE::GetTrampoline();
+        constexpr std::size_t allocation=64;
+        if (trampoline.free_size()<allocation) {
+            Log("Sidecar batch stage 1: SKIP insufficient trampoline"); return;
+        }
+        auto* memory=static_cast<unsigned char*>(trampoline.allocate(allocation));
+        if (!memory) { Log("Sidecar batch stage 1: SKIP allocation failed"); return; }
+        readerStub=reinterpret_cast<std::uintptr_t>(memory);
+        const auto delta=static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(block+5);
+        if (delta < -2147483647LL-1 || delta>2147483647LL || (readerStub&7)) {
+            Log("Sidecar batch stage 1: SKIP stub range/alignment"); return;
+        }
+        // 0..11 replay movzx ecx,[rbx+70]; mov [rsp+120],r13.
+        // 12..17 mov [rip+36],ecx -> selected at +54? use aligned +52.
+        // 18..24 lock inc dword [rip+23] -> hits at +48.
+        // 25..38 jmp qword [rip+0], target at +31.
+        std::array<unsigned char,64> code{};
+        std::copy_n(activationLookupOriginal.begin(),12,code.begin());
+        const unsigned char tail[]{
+            0x89,0x0d,0x22,0,0,0, // next +18, selected +52
+            0xf0,0xff,0x05,0x17,0,0,0, // next +25, hits +48
+            0xff,0x25,0,0,0,0 // next +31
+        };
+        std::copy(std::begin(tail),std::end(tail),code.begin()+12);
+        const auto resume=block+12;
+        std::memcpy(code.data()+31,&resume,8);
+        std::memcpy(memory,code.data(),code.size());
+        readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+48);
+        if (!::FlushInstructionCache(::GetCurrentProcess(),memory,allocation)) {
+            readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP stub flush failed"); return;
+        }
+        const auto patch=ReaderPatchedBlock();
+        LONG64 expected=0,desired=0;
+        std::memcpy(&expected,actual.data(),8);
+        std::memcpy(&desired,patch.data(),8);
+        DWORD old=0;
+        if (!::VirtualProtect(reinterpret_cast<void*>(block),8,PAGE_EXECUTE_READWRITE,&old)) {
+            readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP protection failed"); return;
+        }
+        const bool wrote=::InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block),
+            desired,expected)==expected;
+        const bool flushed=!wrote || ::FlushInstructionCache(::GetCurrentProcess(),
+            reinterpret_cast<void*>(block),8)!=0;
+        DWORD ignored=0;
+        const bool restored=::VirtualProtect(reinterpret_cast<void*>(block),8,old,&ignored)!=0;
+        readerInstalled=wrote;
+        if (!wrote) readerTelemetry=nullptr;
+        Log("Sidecar batch stage 1: "+std::string(wrote&&flushed&&restored?"PASS":wrote?"WARNING":"SKIP")+
+            " native reader detour; flush="+(flushed?"ok":"FAILED")+
+            " restore="+(restored?"ok":"FAILED")+"; original index preserved");
+    }
+    bool VerifyNativeReader() {
+        if (!readerInstalled) return false;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        std::array<unsigned char,29> actual{};
+        SIZE_T n=0;
+        return ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(fn.address()+0x160),
+            actual.data(),actual.size(),&n) && n==actual.size() && actual==ReaderPatchedBlock();
+    }
+    void ReportNativeReader() {
+        if (!readerInstalled || !readerTelemetry) { Log("Sidecar batch stage 2: SKIP reader not installed"); return; }
+        if (!VerifyNativeReader()) { Log("Sidecar batch stage 2: FAIL reader bytes changed"); return; }
+        const auto hits=::InterlockedCompareExchange(&readerTelemetry->hits,0,0);
+        const auto index=::InterlockedCompareExchange(&readerTelemetry->selected,0,0);
+        Log("Sidecar batch stage 2: "+std::string(hits>0?"PASS":"WAIT")+
+            " native reader hits="+std::to_string(hits)+" last selected="+std::to_string(index)+
+            "; telemetry is global, not paired to a clip");
     }
 
     // Observe native binding lookup on actual clip activation. Never mutate a clip or binding.
@@ -605,7 +707,7 @@ namespace {
         SIZE_T n=0;
         if (!::ReadProcessMemory(::GetCurrentProcess(),
             reinterpret_cast<const void*>(activate.address()+0x160),actual.data(),actual.size(),&n) ||
-            n!=actual.size() || (actual!=expected && (!activationWidened || actual!=ActivationLookupWidened()))) {
+            n!=actual.size() || (actual!=expected && (!activationWidened || actual!=ActivationLookupWidened()) && (!readerInstalled || actual!=ReaderPatchedBlock()))) {
             Log("Sidecar isolated lookup: native reference block changed; skipped");
             return;
         }
@@ -653,7 +755,11 @@ namespace {
             Log("Sidecar shadow: low-index observation unavailable; deferred");
             return;
         }
-        ProbeIsolatedLookup(low,high);
+        // Stage 3 only when the live reader has actually executed and still matches.
+        if (VerifyNativeReader() && readerTelemetry && ::InterlockedCompareExchange(&readerTelemetry->hits,0,0)>0) {
+            Log("Sidecar batch stage 3: running isolated widened lookup");
+            ProbeIsolatedLookup(low,high);
+        } else Log("Sidecar batch stage 3: SKIP native reader not verified/executed");
         using Table=ale::ExtendedIndexTable;
         Table table(200000);
         const Table::Entry lo{low.wrapper,low.binding,low.animation};
@@ -1349,7 +1455,6 @@ namespace {
             }
         }
         priorRegistration.store(reinterpret_cast<RegistrationFn>(target),std::memory_order_release);
-        SKSE::AllocTrampoline(14);
         auto& trampoline=SKSE::GetTrampoline();
         if (trampoline.free_size()<14) { Log("Registration probe: insufficient trampoline; skipped"); return; }
         std::array<unsigned char,5> verify{};
@@ -1369,7 +1474,7 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); InstallActivationWidening(); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(128); InstallActivationWidening(); InstallNativeReader(); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); VerifyActivationWidening(); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
@@ -1378,7 +1483,7 @@ namespace {
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
                 }
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
