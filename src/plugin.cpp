@@ -56,7 +56,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -237,16 +237,80 @@ namespace {
             const bool readable=::ReadProcessMemory(::GetCurrentProcess(),
                 reinterpret_cast<const void*>(at),actual.data(),site.length,&n) && n==site.length;
             const bool match=readable && std::equal(actual.begin(),actual.begin()+site.length,site.bytes.begin());
+            const bool widened=readable && site.id==59252 && site.offset==0x175 && actual[0]==0x90 && actual[1]==0x90 && actual[2]==0x89 && actual[3]==0xc9;
             matches+=match?1:0;
             std::ostringstream line;
             line<<"Sidecar native audit "<<phase<<" ID="<<site.id<<" +0x"<<std::hex<<site.offset
-                <<" "<<site.purpose<<" "<<(match?"MATCH":readable?"CHANGED/UNKNOWN":"UNREADABLE")<<" bytes=";
+                <<" "<<site.purpose<<" "<<(match?"MATCH":widened?"WIDENED BY ALE (verify full block)":readable?"CHANGED/UNKNOWN":"UNREADABLE")<<" bytes=";
             if (readable) for (std::size_t j=0;j<site.length;++j)
                 line<<std::setw(2)<<std::setfill('0')<<static_cast<unsigned>(actual[j])<<" ";
             Log(line.str());
         }
         Log("Sidecar native audit: "+std::string(phase)+" "+std::to_string(matches)+"/"+
             std::to_string(std::size(sites))+" reference byte anchors matched; read-only, not complete coverage");
+    }
+
+    // First actual native patch: remove redundant second narrowing ONLY.
+    // ECX already comes from movzx ecx,word [rbx+70] in the verified block.
+    // Preserve flags, instruction length, and all native indices. No producer
+    // of extended indices is installed yet. Do not touch the sentinel or loader.
+    bool activationWidened=false;
+    constexpr std::array<unsigned char,29> activationLookupOriginal{
+        0x0f,0xb7,0x4b,0x70,0x4c,0x89,0xac,0x24,0x20,0x01,0x00,0x00,
+        0x3b,0x4a,0x18,0x7d,0x17,0x48,0x8b,0x42,0x10,
+        0x48,0x0f,0xb7,0xc9,0x4c,0x8b,0x2c,0xc8
+    };
+    constexpr auto ActivationLookupWidened() {
+        auto bytes=activationLookupOriginal;
+        bytes[21]=0x90; bytes[22]=0x90; bytes[23]=0x89;
+        // fourth byte C9 unchanged: nop; nop; mov ecx,ecx
+        return bytes;
+    }
+    void InstallActivationWidening() {
+        if (!nativeEnabled || activationWidened) return;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        const auto block=fn.address()+0x160;
+        const auto cell=fn.address()+0x170;
+        std::array<unsigned char,29> actual{};
+        SIZE_T n=0;
+        if ((cell&7) || !ExecutableInModule(block,::GetModuleHandleW(nullptr)) ||
+            !ExecutableInModule(block+actual.size()-1,::GetModuleHandleW(nullptr)) ||
+            !::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(block),
+                actual.data(),actual.size(),&n) || n!=actual.size() || actual!=activationLookupOriginal) {
+            Log("Sidecar native widening: full block mismatch or alignment invalid; skipped"); return;
+        }
+        // Patch three bytes in a single aligned 8-byte compare/exchange.
+        // The final C9 byte lies in the next word and is unchanged.
+        const auto desiredBlock=ActivationLookupWidened();
+        LONG64 expected=0,desired=0;
+        std::memcpy(&expected,activationLookupOriginal.data()+16,8);
+        std::memcpy(&desired,desiredBlock.data()+16,8);
+        DWORD old=0;
+        auto* ptr=reinterpret_cast<volatile LONG64*>(cell);
+        if (!::VirtualProtect(reinterpret_cast<void*>(cell),8,PAGE_EXECUTE_READWRITE,&old)) {
+            Log("Sidecar native widening: protection change failed; skipped"); return;
+        }
+        const auto prior=::InterlockedCompareExchange64(ptr,desired,expected);
+        const bool wrote=prior==expected;
+        const bool flushed=!wrote || ::FlushInstructionCache(::GetCurrentProcess(),
+            reinterpret_cast<const void*>(cell),8)!=0;
+        DWORD ignored=0;
+        const bool restored=::VirtualProtect(reinterpret_cast<void*>(cell),8,old,&ignored)!=0;
+        activationWidened=wrote;
+        Log("Sidecar native widening: "+std::string(wrote?"INSTALLED":"CAS mismatch; skipped")+
+            " ID=59252 +0x175 movzx rcx,cx -> nop;nop;mov ecx,ecx; flush="+
+            (flushed?"ok":"FAILED")+" protection restore="+(restored?"ok":"FAILED")+
+            "; native producer unchanged; no extended playback");
+    }
+    void VerifyActivationWidening() {
+        if (!activationWidened) return;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        std::array<unsigned char,29> actual{};
+        SIZE_T n=0;
+        const bool ok=::ReadProcessMemory(::GetCurrentProcess(),
+            reinterpret_cast<const void*>(fn.address()+0x160),actual.data(),actual.size(),&n) &&
+            n==actual.size() && actual==ActivationLookupWidened();
+        Log("Sidecar native widening: DataLoaded "+std::string(ok?"VERIFIED":"CHANGED/UNKNOWN; no reapply"));
     }
 
     // Observe native binding lookup on actual clip activation. Never mutate a clip or binding.
@@ -541,7 +605,7 @@ namespace {
         SIZE_T n=0;
         if (!::ReadProcessMemory(::GetCurrentProcess(),
             reinterpret_cast<const void*>(activate.address()+0x160),actual.data(),actual.size(),&n) ||
-            n!=actual.size() || actual!=expected) {
+            n!=actual.size() || (actual!=expected && (!activationWidened || actual!=ActivationLookupWidened()))) {
             Log("Sidecar isolated lookup: native reference block changed; skipped");
             return;
         }
@@ -1305,9 +1369,9 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); InstallActivationWidening(); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); VerifyActivationWidening(); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
