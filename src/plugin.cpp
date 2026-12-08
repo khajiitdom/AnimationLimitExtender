@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.5 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.6 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -193,8 +193,63 @@ namespace {
             Log(line.str());
         }
     }
+    void TraceOriginalLoaderEntries() {
+        // Recover original vtable pointers from the executable file instead
+        // of bypassing Injector's live hooks. Read-only, no invocation.
+        wchar_t path[32768]{};
+        const auto length=::GetModuleFileNameW(nullptr,path,32768);
+        if(!length||length>=32768)return;
+        std::ifstream in(fs::path(path),std::ios::binary);
+        if(!in)return;
+        const auto readAt=[&](std::uint64_t off,void* dst,std::size_t n){
+            if(off>0x7fffffffULL||n>0x10000)return false;
+            in.clear();in.seekg(static_cast<std::streamoff>(off));
+            return bool(in.read(static_cast<char*>(dst),static_cast<std::streamsize>(n)));
+        };
+        IMAGE_DOS_HEADER dos{};
+        IMAGE_NT_HEADERS64 nt{};
+        if(!readAt(0,&dos,sizeof(dos))||dos.e_magic!=IMAGE_DOS_SIGNATURE||
+            dos.e_lfanew<=0||!readAt(dos.e_lfanew,&nt,sizeof(nt))||
+            nt.Signature!=IMAGE_NT_SIGNATURE||nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC||
+            nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64||
+            nt.FileHeader.NumberOfSections==0||nt.FileHeader.NumberOfSections>96||
+            nt.FileHeader.SizeOfOptionalHeader!=sizeof(IMAGE_OPTIONAL_HEADER64))return;
+        std::vector<IMAGE_SECTION_HEADER> sections(nt.FileHeader.NumberOfSections);
+        if(!readAt(std::uint64_t(dos.e_lfanew)+4+sizeof(IMAGE_FILE_HEADER)+nt.FileHeader.SizeOfOptionalHeader,
+            sections.data(),sections.size()*sizeof(IMAGE_SECTION_HEADER)))return;
+        auto sectionFor=[&](std::uint64_t rva,std::size_t n)->const IMAGE_SECTION_HEADER*{
+            for(const auto& sec:sections)
+                if(rva>=sec.VirtualAddress&&rva-sec.VirtualAddress<=sec.SizeOfRawData&&
+                    n<=sec.SizeOfRawData-(rva-sec.VirtualAddress))return &sec;
+            return nullptr;
+        };
+        const auto exe=::GetModuleHandleW(nullptr);
+        const auto base=reinterpret_cast<std::uintptr_t>(exe);
+        const REL::Relocation<std::uintptr_t> vt{RE::VTABLE_AnimationFileManagerSingleton[0]};
+        if(vt.address()<base)return;
+        unsigned found=0;
+        for(unsigned slot=1;slot<=3;++slot){
+            const auto rva=vt.address()-base+slot*8;
+            const auto* sec=sectionFor(rva,8);
+            std::uint64_t pointer=0;
+            if(!sec||!readAt(std::uint64_t(sec->PointerToRawData)+rva-sec->VirtualAddress,&pointer,8)||
+                pointer<nt.OptionalHeader.ImageBase)continue;
+            const auto target=pointer-nt.OptionalHeader.ImageBase;
+            const auto* code=sectionFor(target,16);
+            if(!code||!(code->Characteristics&IMAGE_SCN_MEM_EXECUTE)||
+                target>=nt.OptionalHeader.SizeOfImage||!ExecutableInModule(base+target,exe))continue;
+            std::array<unsigned char,16> disk{},live{};
+            if(!readAt(std::uint64_t(code->PointerToRawData)+target-code->VirtualAddress,disk.data(),16)||
+                !ReadValue(base+target,live))continue;
+            Log("HKX original loader slot="+std::to_string(slot)+" disk/live prefix match="+std::to_string(disk==live));
+            SnapshotLoaderEntry(base+target,"on-disk original loader slot "+std::to_string(slot));++found;
+        }
+        Log("HKX loader discovery stage 75: "+std::string(found==3?"PASS":"INCONCLUSIVE")+
+            " original PE vtable targets="+std::to_string(found)+"; read-only");
+    }
     void TraceNativeLoader(const char* phase,bool initial) {
         if (!nativeEnabled) return;
+        if(initial)TraceOriginalLoaderEntries();
         const REL::Relocation<std::uintptr_t> vt{RE::VTABLE_AnimationFileManagerSingleton[0]};
         unsigned native=0;
         for (unsigned slot=1;slot<=5;++slot) {
@@ -2169,7 +2224,7 @@ namespace {
                 consumer==std::array<unsigned char,9>{0x74,0x09,0x49,0x8b,0x7d,0x10,0xeb,0x05,0x45};
             Log("HKX binding stage 62: "+std::string(consumerOK?"PASS":"INCONCLUSIVE")+
                 " native activation consumes wrapper binding pointer");
-            const bool rebind=follow(0x19b,{0xe8,0xff,0x31,0x11,0x00},"animation control existing binding candidate");
+            const bool rebind=follow(0x19c,{0xe8,0xff,0x31,0x11,0x00},"animation control existing binding candidate");
             const bool construct=follow(0x1e0,{0xe8,0xcb,0xb8,0x10,0x00},"animation control constructor candidate");
             Log("HKX binding stage 63: "+std::string(rebind&&construct?"PASS":"INCONCLUSIVE")+
                 " control call targets captured; invocation ABI not established");
@@ -2188,6 +2243,75 @@ namespace {
                 SnapshotLoaderEntry(removeRef.address(),"Havok RemoveReference candidate");}
             Log("HKX binding stage 64: "+std::string(found&&refs?"PASS":"INCONCLUSIVE")+
                 " ownership code captured; no refcount calls");
+            // Follow exact call/tail-jump boundaries in the derived control
+            // constructor and non-deleting destructor. No speculative calls.
+            const auto base=reinterpret_cast<std::uintptr_t>(exe);
+            const auto ctor=base+0xbd9200;
+            const auto dtor=base+0xbd93b0;
+            auto traceRelative=[&](std::uintptr_t site,const std::array<unsigned char,5>& expected,
+                std::uintptr_t expectedTarget,const char* label) {
+                std::array<unsigned char,5> actual{};
+                if(!ReadValue(site,actual)||actual!=expected)return false;
+                std::int32_t disp=0;std::memcpy(&disp,actual.data()+1,4);
+                const auto target=static_cast<std::uintptr_t>(static_cast<std::intptr_t>(site+5)+disp);
+                if(target!=expectedTarget||!ExecutableInModule(target,exe))return false;
+                SnapshotLoaderEntry(target,label);return true;
+            };
+            Log("HKX control stage 67: "+std::string(rebind?"PASS":"INCONCLUSIVE")+
+                " corrected existing binding consumer call at Activate+0x19c");
+            const bool baseCtor=construct&&traceRelative(ctor+0x1d,
+                {0xe8,0x7e,0x75,0x00,0x00},base+0xbe07a0,"base animation control constructor");
+            Log("HKX control stage 68: "+std::string(baseCtor?"PASS":"INCONCLUSIVE")+
+                " base constructor captured, not invoked");
+            // Derived constructor writes a binding pointer and explicit
+            // state fields. Confirm the exact machine-code anchors.
+            std::array<unsigned char,12> bindingStore{};
+            std::array<unsigned char,11> argStore{};
+            const bool layout=construct&&ReadValue(ctor+0x53,bindingStore)&&
+                bindingStore==std::array<unsigned char,12>{0x48,0x89,0x5e,0x38,0xc7,0x46,0x58,0,0,0x80,0x3f,0x48}&&
+                ReadValue(ctor+0x69,argStore)&&
+                argStore==std::array<unsigned char,11>{0x89,0x7e,0x68,0x48,0x89,0x86,0xb8,0,0,0,0x0f};
+            Log("HKX control stage 69: "+std::string(layout?"PASS":"INCONCLUSIVE")+
+                " derived control binding+0x38, state parameter+0x68; 0xc0 bytes at caller");
+            // Verify zero-flag early-return branches INCLUDING destinations
+            // in both functions, then call on private, zero-flag storage only.
+            // No actual Havok object, no engine refcount modification.
+            std::array<unsigned char,20> addHead{},removeHead{};
+            std::array<unsigned char,6> addTail{};
+            std::array<unsigned char,6> removeTail{};
+            const bool bypass=refs&&addRef.address()==base+0xa882e0&&
+                removeRef.address()==base+0xa883a0&&
+                ReadValue(addRef.address(),addHead)&&ReadValue(removeRef.address(),removeHead)&&
+                addHead==std::array<unsigned char,20>{0x40,0x57,0x48,0x83,0xec,0x20,0x66,0x83,0x79,0x08,0x00,0x48,0x8b,0xf9,0x0f,0x84,0x98,0,0,0}&&
+                removeHead==std::array<unsigned char,20>{0x40,0x53,0x48,0x83,0xec,0x20,0x66,0x83,0x79,0x08,0x00,0x48,0x8b,0xd9,0x0f,0x84,0xdc,0,0,0}&&
+                ReadValue(addRef.address()+0xac,addTail)&&
+                addTail==std::array<unsigned char,6>{0x48,0x83,0xc4,0x20,0x5f,0xc3}&&
+                ReadValue(removeRef.address()+0xf0,removeTail)&&
+                removeTail==std::array<unsigned char,6>{0x48,0x83,0xc4,0x20,0x5b,0xc3};
+            bool bypassOK=false;
+            if(bypass) {
+                alignas(16) std::array<unsigned char,0x48> privateHeader{};
+                // Deliberate nonzero reference count, zero allocation flags.
+                privateHeader[0x0a]=7;
+                const auto before=privateHeader;
+                using RefFn=void(*)(void*);
+                reinterpret_cast<RefFn>(addRef.address())(privateHeader.data());
+                reinterpret_cast<RefFn>(removeRef.address())(privateHeader.data());
+                bypassOK=privateHeader==before;
+            }
+            Log("HKX control stage 70: "+std::string(bypassOK?"PASS":"INCONCLUSIVE")+
+                " zero-flag refcount bypass on private storage only; no native ownership proof");
+            const bool baseDtor=traceRelative(dtor+0x7a,
+                {0xe9,0x21,0x75,0x00,0x00},base+0xbe0950,"base animation control destructor");
+            SnapshotLoaderEntry(dtor,"derived animation control non-deleting destructor candidate");
+            // Trace derived update function for next isolated playback step.
+            SnapshotLoaderEntry(ctor+0x240,"animation control time update candidate");
+            Log("HKX control stage 71: "+std::string(baseDtor?"PASS":"INCONCLUSIVE")+
+                " destructor targets captured; no destructor invocation");
+            Log("HKX control stage 72: SKIP base constructor/destructor internals not yet verified");
+            Log("HKX control stage 73: SKIP native attachment not authorized");
+            Log("HKX control stage 74: SKIP native control lifetime not established");
+
         }
         Log("HKX binding stage 65: SKIP engine consumption requires finished animation/binding, verified control ABI and lifetime; private chain="+
             std::to_string(chain)+" skeleton="+std::to_string(skeletonOK)+" lookup="+std::to_string(lookup));
