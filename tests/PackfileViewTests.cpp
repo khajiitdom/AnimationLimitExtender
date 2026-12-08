@@ -27,5 +27,30 @@ int main(){
     if(ale::RelocatePack(raw,v).relocated)return 6;
     v.pointers.pop_back();raw[64]=1;
     if(ale::RelocatePack(raw,v).relocated)return 7;
+    raw[64]=0;
+    v.objects.push_back({64,"hkRootLevelContainer"});
+    auto root=ale::RelocatePack(raw,v);
+    if(!root.relocated||root.finishOverlaps.size()!=1)return 8;
+    v.objects[0].name="hkaAnimationContainer";
+    if(!ale::RelocatePack(raw,v).relocated)return 9;
+    v.objects[0].name="hkaAnimationBinding";
+    auto conflict=ale::RelocatePack(raw,v);
+    if(conflict.relocated||conflict.finishOverlaps.size()!=1)return 10;
+    v.objects[0].name="hkaSplineCompressedAnimation";
+    if(ale::RelocatePack(raw,v).relocated)return 11;
+    // Full synthetic binding/animation graph, no vtables or engine objects.
+    std::vector<unsigned char> graph(256,0);
+    ale::PackView g;
+    g.fixups=true;g.extent=256;
+    g.sections.push_back({"__data__",64,192,192,192,192,192,192});
+    g.objects={{64,"hkaAnimationBinding"},{144,"hkaSplineCompressedAnimation"}};
+    g.pointers={{88,144}};
+    const float duration=1.25f;
+    std::memcpy(graph.data()+144+0x14,&duration,4);
+    graph[144+0x10]=5;
+    auto linked=ale::RelocatePack(graph,g);
+    if(!linked.relocated||!linked.linked||linked.duration!=duration||linked.type!=5)return 12;
+    g.pointers[0].target=152;
+    if(ale::RelocatePack(graph,g).linked)return 13;
     return 0;
 }

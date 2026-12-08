@@ -113,6 +113,7 @@ struct PackRelocated {
     std::vector<unsigned char> bytes;
     std::map<std::size_t,std::size_t> edges;
     std::string error;
+    std::vector<std::string> finishOverlaps;
     bool relocated=false, linked=false;
     std::size_t binding=0,animation=0;
     std::uint32_t type=0,tracks=0,floatTracks=0,transformMap=0,floatMap=0;
@@ -154,7 +155,22 @@ inline PackRelocated RelocatePack(const std::vector<unsigned char>& original,con
     }
     for(const auto& obj:p.objects) {
         if(!valid(obj.offset,8)) return fail("object range");
-        if(out.edges.contains(obj.offset)) return fail("vtable/pointer overlap");
+        // Finish records are not necessarily vtable records. Root container
+        // and animation container may be non-polymorphic serialized structs.
+        // Only enforce vptr exclusion on the known polymorphic objects that
+        // this probe interprets. Unknown classes remain opaque bytes.
+        const bool knownVptr=obj.name=="hkaAnimationBinding" ||
+            obj.name=="hkaSplineCompressedAnimation" ||
+            obj.name=="hkaDefaultAnimatedReferenceFrame";
+        const auto edge=out.edges.find(obj.offset);
+        if(edge!=out.edges.end()) {
+            out.finishOverlaps.push_back(obj.name+" offset="+std::to_string(obj.offset)+
+                " target="+std::to_string(edge->second));
+            if(knownVptr) {
+                out.error="known polymorphic vptr/pointer overlap: "+obj.name;
+                return std::move(out);
+            }
+        }
     }
     out.bytes=original;
     for(const auto& [from,to]:out.edges) {

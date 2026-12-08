@@ -127,3 +127,6 @@ Read-only v8 little-endian 64-bit HKX section/fixup parser, bounded to 32 MiB de
 
 ## v0.7.5
 Stages 21–23: private local/global pointer relocation, exact single binding-to-spline-animation link from virtual class records, scalar metadata comparison against the resident native binding. Reject external symbols, overlapping/duplicate or nonzero serialized pointer fields, unsupported layout. No virtual fixups, vtable writes, Havok object construction, playback, native registration or capacity increase. Private buffer is destroyed after test; never published. Build/runtime pending.
+
+## v0.7.6
+Correct overbroad finish-record/vptr overlap check: finish records need not describe polymorphic objects. Preserve overlap rejection for known polymorphic binding, spline animation and default animated reference frame; other classes remain opaque bytes, with exact overlap class/offset/target diagnostics. No vtable installation or finishing calls. Regression tests cover allowed container overlap, rejected binding/animation overlap, synthetic linked graph and wrong target. Stages 21–23 remain automatic. Build/runtime pending; no capacity increase.

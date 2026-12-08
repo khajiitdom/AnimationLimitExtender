@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.5 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.6 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1332,6 +1332,7 @@ namespace {
         for (const auto& name:parsed.classes) Log("HKX virtual class: "+name);
         if (!parsed.fixups) return;
         const auto privateData=ale::RelocatePack(data,parsed);
+        for (const auto& overlap:privateData.finishOverlaps) Log("HKX finish/pointer overlap: "+overlap);
         Log("HKX reconstruction stage 21: "+std::string(privateData.relocated?"PASS":"INCONCLUSIVE")+
             " private pointer fixups="+std::to_string(privateData.edges.size())+
             " reason="+privateData.error+"; no vtable installation");
