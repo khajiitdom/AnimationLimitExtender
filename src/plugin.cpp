@@ -22,6 +22,7 @@
 #include "VirtualRegistry.h"
 #include "ExtendedIndex.h"
 #include "ClipSidecar.h"
+#include "PackfileView.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -60,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -212,6 +213,30 @@ namespace {
         Log("HKX loader stage 15: "+std::string(native?"PASS":"INCONCLUSIVE")+
             " native vtable entries="+std::to_string(native)+
             "; discovery only, no deserializer identified");
+        // Exact direct-call sites from the v0.7.3 slot 4/5 snapshots.
+        // Only follow if original opcode and displacement still match.
+        if (initial) {
+            struct Candidate { std::uintptr_t rva; std::array<unsigned char,5> bytes; };
+            constexpr Candidate candidates[]{
+                {0xbcc06e,{0xe8,0xad,0x01,0x00,0x00}},
+                {0xbcc0f5,{0xe8,0xe6,0x15,0xfe,0xff}},
+                {0xbcc3c1,{0xe8,0x1a,0x13,0xfe,0xff}}
+            };
+            const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+            unsigned matched=0;
+            for (const auto& candidate:candidates) {
+                std::array<unsigned char,5> bytes{};
+                if (!ReadValue(base+candidate.rva,bytes) || bytes!=candidate.bytes) continue;
+                std::int32_t rel=0; std::memcpy(&rel,bytes.data()+1,4);
+                const auto target=base+candidate.rva+5+static_cast<std::intptr_t>(rel);
+                if (!ExecutableInModule(target,::GetModuleHandleW(nullptr))) continue;
+                ++matched;
+                SnapshotLoaderEntry(target,"direct-call candidate");
+            }
+            Log("HKX loader stage 20: "+std::string(matched?"PASS":"INCONCLUSIVE")+
+                " verified call targets="+std::to_string(matched)+"; not a proven deserializer ABI");
+        }
+
     }
 
     void SnapshotNativeCode(const char* phase) {
@@ -1274,6 +1299,38 @@ namespace {
         Log("HKX resource stage 17: "+std::string(packfile?"PASS":"INCONCLUSIVE")+
             " packfile magic="+std::to_string(packfile)+" header="+bytes.str()+
             "; no Havok object created");
+        if (!packfile) return;
+        // Reopen stream from offset zero, read only declared packfile extent.
+        // No seek assumptions; hard cap protects against corrupt size fields.
+        const auto sections=ale::PackU32(header.data()+20);
+        if (!sections || sections>32) { Log("HKX pack stage 18: SKIP section count"); return; }
+        std::vector<unsigned char> data(64+48ULL*sections);
+        RE::BSResourceNiBinaryStream full(path.c_str());
+        if (!full.good() || !full.read(data.data(),static_cast<std::uint32_t>(data.size()))) {
+            Log("HKX pack stage 18: INCONCLUSIVE section read"); return;
+        }
+        const auto layout=ale::InspectPack(data,false);
+        Log("HKX pack stage 18: "+std::string(layout.tables?"PASS":"INCONCLUSIVE")+
+            " sections="+std::to_string(layout.sections.size())+
+            " extent="+std::to_string(layout.extent)+" reason="+layout.error);
+        if (!layout.tables) return;
+        for (const auto& section:layout.sections)
+            Log("HKX section: "+section.tag+" start="+std::to_string(section.start)+
+                " local="+std::to_string(section.local)+" global="+std::to_string(section.global)+
+                " virtual="+std::to_string(section.virt)+" exports="+std::to_string(section.exports)+
+                " imports="+std::to_string(section.imports)+" end="+std::to_string(section.end));
+        const auto prefix=data.size();
+        data.resize(layout.extent);
+        if (data.size()>prefix && !full.read(data.data()+prefix,static_cast<std::uint32_t>(data.size()-prefix))) {
+            Log("HKX pack stage 19: INCONCLUSIVE full extent read"); return;
+        }
+        const auto parsed=ale::InspectPack(data,true);
+        Log("HKX pack stage 19: "+std::string(parsed.fixups?"PASS":"INCONCLUSIVE")+
+            " local="+std::to_string(parsed.locals)+" global="+std::to_string(parsed.globals)+
+            " virtual="+std::to_string(parsed.virtuals)+" reason="+parsed.error+
+            "; no fixups applied");
+        for (const auto& name:parsed.classes) Log("HKX virtual class: "+name);
+
     }
 
     void ReleaseLiveProbe(const ale::BindingObservation& before) {

@@ -121,3 +121,6 @@ Stages 12–14: simultaneous independent leases on two distinct already-resident
 
 ## v0.7.2
 Independent HKX access and native loader discovery. Capture actual AnimationFileManagerSingleton vtable entries 1–5 at PostLoad/DataLoaded and bounded native code snapshots; no guessed deserializer calls. Read 64 bytes of the selected existing OAR/original HKX via verified CommonLibSSE-NG v3.7.0 BSResourceNiBinaryStream API, validate packfile magic, close stream by RAII. Stages 15–17. Resource access is independent of the native index, but the test path comes from an existing registered animation; no independent Havok deserialization, registration, new binding or playback yet. No additional hooks or trampoline allocation. Build/runtime pending.
+
+## v0.7.4
+Read-only v8 little-endian 64-bit HKX section/fixup parser, bounded to 32 MiB declared extent and 32 sections. Validate section ranges, local/global/virtual fixup endpoints and padding, report class names. Follow exact direct call signatures from v0.7.3 native loader snapshots for candidate code discovery. Stages 18–20; no fixups applied, no deserializer calls, no new native slots or trampoline. Parser layout hypothesis requires runtime confirmation; no playback or capacity increase. Build/runtime pending.
