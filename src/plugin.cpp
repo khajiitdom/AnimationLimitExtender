@@ -24,6 +24,7 @@
 #include "ClipSidecar.h"
 #include "PackfileView.h"
 #include "SplineValidation.h"
+#include "IndependentRegistry.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -62,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1268,6 +1269,111 @@ namespace {
     // Read HKX bytes through the engine's resource stream, independently of
     // native binding indices. Stream owns its resource handle via RAII.
     // This is file access, not Havok object deserialization.
+    // Main-thread test registry, lives across both source phases and native
+    // request release. It owns only file-derived data, never engine bindings.
+    struct alignas(16) IndependentPayload {
+        ale::PackRelocated pack;
+        std::array<std::uintptr_t,9> vt{};
+        alignas(16) std::array<unsigned char,0xb0> view{};
+        std::vector<float> expected;
+        std::uint32_t tracks=0,floats=0;
+        float time=0;
+        std::uintptr_t partial=0;
+        std::uint64_t digest=0;
+        std::string name;
+    };
+    constexpr std::uint64_t independentGeneration=1;
+    ale::IndependentRegistry<IndependentPayload> independentRegistry(independentGeneration,1000000);
+    std::uint32_t IndependentProbeID(){return activeLiveProbe==0?65536u:999999u;}
+    std::uint64_t PayloadDigest(const std::vector<unsigned char>& bytes) {
+        std::uint64_t h=14695981039346656037ULL;
+        for(auto b:bytes)h=(h^b)*1099511628211ULL;
+        return h;
+    }
+    void ProbeAfterNativeRelease() {
+        const auto id=IndependentProbeID();
+        const auto payload=independentRegistry.acquire(independentGeneration,id);
+        if(!payload){Log("HKX independent stage 43: SKIP no validated payload");return;}
+        // Recheck actual absence after both loader requests have ended.
+        // Do not read old binding or animation pointers.
+        ale::BindingObservation state{};
+        LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&state);
+        const bool absent=CurrentProbeStorage().userData==0 &&
+            leaseStorageBank[activeLiveProbe].userData==0 &&
+            state.set==probeSet && state.wrapper==probeWrapper &&
+            state.state==ale::Residency::absent;
+        const bool preserved=PayloadDigest(payload->pack.bytes)==payload->digest;
+        Log("HKX independent stage 43: "+std::string(absent&&preserved?"PASS":"SKIP")+
+            " id="+std::to_string(id)+" nativeAbsent="+std::to_string(absent)+
+            " privateUnchanged="+std::to_string(preserved));
+        if(!absent||!preserved)return;
+        const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+        std::array<unsigned char,0x308> code{};
+        std::array<unsigned char,4> getter{};
+        std::uint32_t hash=2166136261u;
+        const bool readable=ReadValue(payload->partial,code)&&ReadValue(payload->vt[8],getter);
+        for(auto b:code)hash=(hash^b)*16777619u;
+        if(!readable||payload->partial!=base+0xc322c0||payload->vt[8]!=base+0xc32a60||
+            hash!=0x80b6a004u||getter!=std::array<unsigned char,4>{0x8b,0x41,0x38,0xc3}) {
+            Log("HKX independent stage 44: SKIP decoder identity changed");return;
+        }
+        // Aligned, guarded output; no native object passed to decoder.
+        struct alignas(16) Slot{RE::hkQsTransform value;};
+        static_assert(sizeof(Slot)==48);
+        std::vector<Slot> pose(payload->tracks+2);
+        std::vector<float> floats(payload->floats+8);
+        std::memset(pose.data(),0xa5,pose.size()*sizeof(Slot));
+        std::memset(floats.data(),0xa5,floats.size()*sizeof(float));
+        for(std::size_t i=1;i<=payload->tracks;++i)std::memset(&pose[i],0xff,48);
+        for(std::size_t i=4;i<4+payload->floats;++i)floats[i]=std::numeric_limits<float>::quiet_NaN();
+        using PartialFn=void(*)(const void*,float,std::int32_t,RE::hkQsTransform*,std::int32_t,float*,void*);
+        Log("HKX independent stage 44: BEGIN after native binding absent id="+std::to_string(id));
+        reinterpret_cast<PartialFn>(payload->partial)(payload->view.data(),payload->time,
+            static_cast<std::int32_t>(payload->tracks),&pose[1].value,
+            static_cast<std::int32_t>(payload->floats),floats.data()+4,nullptr);
+        auto guard=[](const void* p,std::size_t n){
+            const auto* b=static_cast<const unsigned char*>(p);
+            return std::all_of(b,b+n,[](unsigned char c){return c==0xa5;});
+        };
+        bool same=guard(&pose.front(),48)&&guard(&pose.back(),48)&&
+            guard(floats.data(),16)&&guard(floats.data()+floats.size()-4,16);
+        std::size_t j=0;
+        auto compare=[&](float v){
+            if(j>=payload->expected.size()||!std::isfinite(v)||
+                std::abs(v-payload->expected[j])>0.00001f)same=false;
+            ++j;
+        };
+        for(std::size_t i=1;i<=payload->tracks;++i){
+            std::array<float,12> a{};std::memcpy(a.data(),&pose[i],48);
+            for(unsigned k=0;k<12;++k)if(k!=3&&k!=11)compare(a[k]);
+        }
+        for(std::size_t i=4;i<4+payload->floats;++i)compare(floats[i]);
+        same=same&&j==payload->expected.size()&&PayloadDigest(payload->pack.bytes)==payload->digest;
+        Log("HKX independent stage 44: "+std::string(same?"PASS":"INCONCLUSIVE")+
+            " post-release pose equivalence id="+std::to_string(id)+" components="+std::to_string(j));
+    }
+    void FinishIndependentRegistry() {
+        auto a=independentRegistry.acquire(independentGeneration,65536);
+        auto b=independentRegistry.acquire(independentGeneration,999999);
+        const bool both=a&&b&&a!=b&&a->pack.bytes.data()!=b->pack.bytes.data()&&
+            a->name!=b->name&&PayloadDigest(a->pack.bytes)==a->digest&&
+            PayloadDigest(b->pack.bytes)==b->digest;
+        Log("HKX independent stage 47: "+std::string(both?"PASS":"INCONCLUSIVE")+
+            " two distinct persistent payloads resolved by extended IDs");
+        // Registry is not exposed to native lookup. A retained shared handle
+        // protects the private bytes even after its numeric ID is removed.
+        const bool removed=independentRegistry.erase(independentGeneration,65536);
+        const bool survives=removed&&a&&!independentRegistry.acquire(independentGeneration,65536)&&
+            PayloadDigest(a->pack.bytes)==a->digest&&b&&
+            independentRegistry.acquire(independentGeneration,999999)==b;
+        independentRegistry.retire();
+        const bool retired=independentRegistry.size()==0&&
+            !independentRegistry.acquire(independentGeneration,999999);
+        a.reset();b.reset();
+        Log("HKX independent stage 50: "+std::string(survives&&retired?"PASS":"INCONCLUSIVE")+
+            " erase, retained handle, generation retirement and cleanup; no native slots");
+    }
+
     void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
         auto path=name;
@@ -1859,6 +1965,54 @@ namespace {
             " private storage cleanup and surviving decoder; no native object lifetime proof");
         Log("HKX sampling stage 26: "+std::string(all&&cleanup?"PASS":"INCONCLUSIVE")+
             " independent compressed payload sampling via restricted ABI view; not playable Havok object");
+        if(!all||!cleanup)return;
+        // Capture a fresh independent pack, own its relocated bytes and
+        // construct a view whose vtable and arrays remain valid after return.
+        auto retained=std::make_shared<IndependentPayload>();
+        retained->pack=ale::RelocatePack(data,parsed);
+        SplineView persistent{};
+        if(!prepare(persistent,retained->pack)){
+            Log("HKX independent stage 45: SKIP persistent view preparation");return;
+        }
+        retained->view=persistent.bytes;
+        retained->vt[8]=frameCount;
+        const auto ownVT=reinterpret_cast<std::uintptr_t>(retained->vt.data());
+        std::memcpy(retained->view.data(),&ownVT,8);
+        retained->partial=partialSampler;retained->tracks=tracks;retained->floats=floatTracks;
+        retained->time=t;retained->name=path;
+        retained->digest=PayloadDigest(retained->pack.bytes);
+        // poseA is the native baseline at t from stage 42.
+        for(std::size_t i=1;i<=tracks;++i){
+            std::array<float,12> a{};std::memcpy(a.data(),&poseA[i],48);
+            for(unsigned k=0;k<12;++k)if(k!=3&&k!=11)retained->expected.push_back(a[k]);
+        }
+        for(std::size_t i=4;i<4+floatTracks;++i)retained->expected.push_back(floatA[i]);
+        const auto id=IndependentProbeID();
+        const bool inserted=independentRegistry.insert(independentGeneration,id,retained);
+        Log("HKX independent stage 45: "+std::string(inserted?"PASS":"INCONCLUSIVE")+
+            " persistent registry entries="+std::to_string(independentRegistry.size()));
+        const bool resolved=inserted&&independentRegistry.acquire(independentGeneration,id)==retained&&
+            !independentRegistry.acquire(independentGeneration,static_cast<std::uint16_t>(id))&&
+            !independentRegistry.acquire(independentGeneration+1,id);
+        Log("HKX independent stage 46: "+std::string(resolved?"PASS":"INCONCLUSIVE")+
+            " extendedID="+std::to_string(id)+" privateBytes="+std::to_string(retained->pack.bytes.size()));
+        // Native binding/wrapper audit only. Serialized binding is not
+        // initialized and cannot be published or reference-counted.
+        std::array<unsigned char,0x48> bindingHeader{};
+        std::array<unsigned char,0x30> wrapperHeader{};
+        const bool bindingRead=ReadValue(current.binding,bindingHeader);
+        const bool wrapperRead=ReadValue(current.wrapper,wrapperHeader);
+        auto dump=[&](const auto& bytes){
+            std::ostringstream out;
+            for(auto byte:bytes)out<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(byte)<<" ";
+            return out.str();
+        };
+        Log("HKX independent stage 48: "+std::string(bindingRead&&wrapperRead?"PASS":"INCONCLUSIVE")+
+            " layout capture only; native binding="+(bindingRead?dump(bindingHeader):"unreadable")+
+            " wrapper="+(wrapperRead?dump(wrapperHeader):"unreadable"));
+        Log("HKX independent stage 49: "+std::string(VerifyNativeReader()&&resolved?"PASS":"INCONCLUSIVE")+
+            " native reader verified and private registry lookup available; NOT connected to native graph");
+
 
 
 
@@ -1909,6 +2063,10 @@ namespace {
             livePhase=LivePhase::failed;
         else if (!liveReload && leaseStorageBank[activeLiveProbe].userData!=0)
             livePhase=LivePhase::failed;
+        if(!liveReload && livePhase==LivePhase::completed) {
+            try {ProbeAfterNativeRelease();}
+            catch (...) {Log("HKX independent stage 44: INCONCLUSIVE exception");}
+        }
     }
     void TryProbeLoad(bool usePandora) {
         if (!nativeEnabled) return;
@@ -2261,6 +2419,7 @@ namespace {
         }
         if (nextLiveProbe==2 && !probePending) {
             liveSuiteArmed.store(false,std::memory_order_release);
+            FinishIndependentRegistry();
             Log("Live probe suite: both phases ended; no slot reuse authorized");
         }
     }
