@@ -133,3 +133,6 @@ Correct overbroad finish-record/vptr overlap check: finish records need not desc
 
 ## v0.7.7
 Verify exact live spline/binding vtables via CommonLibSSE-NG relocation IDs, snapshot native individual-transform sampling and frame-count function code, validate private pointer isolation, and sample three tracks from the actual resident native animation at two times, repeating one time for deterministic baseline. Stage 24 verification; stage 25 finishing and stage 26 independent sampling deliberately SKIP until complete spline layout and finishing ABI are verified. Native baseline uses the documented individual-track API with no cache, while loader request remains held. No fabricated C++ object or vtable writes, no additional hook or trampoline, no capacity increase. Build/runtime pending.
+
+## v0.7.8
+Crash fix: remove all direct native sampling and frame-count calls introduced in 0.7.7. Runtime crash at C325D0+142 dereferenced a null transform-offset array loaded from spline object +0x78. Read-only diagnostics report native array headers and corresponding private fixup presence at offsets 0x58–0x98; these are candidate layout fields, not a verified full class definition. Stage 24 remains enabled, stages 25/26 remain skipped. No capacity increase. Build/runtime pending.

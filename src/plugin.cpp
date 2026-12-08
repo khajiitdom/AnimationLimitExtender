@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1405,41 +1405,26 @@ namespace {
         }
         Log("HKX sampling stage 25: SKIP object finishing ABI not verified; private pointer isolation="+
             std::string(independent?"PASS":"FAIL"));
-        if (!independent || tracks==0 || tracks>4096 || type!=5) return;
-        // Real native object, held by the current loader request under
-        // the existing graph lock. Individual-track API requires no cache.
-        // No private buffer is passed to Havok.
-        const auto* animation=reinterpret_cast<const RE::hkaAnimation*>(current.animation);
-        const auto frames=animation->GetNumOriginalFrames();
-        if (frames<=0 || frames>1000000) {
-            Log("HKX sampling stage 26: SKIP implausible original frame count"); return;
+        // 0.7.7 crash: individual sampler RVA C325D0 +142 reads
+        // [animation+0x78] as a uint32 offset array. Some valid clips
+        // omit that optional array. Never invoke either sampling API
+        // until their prerequisites and runtime ABI are established.
+        if (!independent) return;
+        for (const auto offset:std::array<unsigned,5>{0x58,0x68,0x78,0x88,0x98}) {
+            std::uintptr_t pointer=0;
+            std::int32_t count=0;
+            const bool read=ReadValue(current.animation+offset,pointer) &&
+                ReadValue(current.animation+offset+8,count);
+            const auto edge=privateData.edges.find(privateData.animation+offset);
+            std::ostringstream line;
+            line<<"HKX spline array: +0x"<<std::hex<<offset<<std::dec
+                <<" nativeRead="<<read<<" nativePointer="<<(pointer?"present":"null")
+                <<" count="<<count<<" privateFixup="<<(edge!=privateData.edges.end());
+            Log(line.str());
         }
-        const std::array<std::uint16_t,3> ids{0,static_cast<std::uint16_t>(tracks/2),
-            static_cast<std::uint16_t>(tracks-1)};
-        alignas(16) std::array<RE::hkQsTransform,3> first{},second{},later{};
-        const float time=duration*0.25f;
-        animation->SampleIndividualTransformTracks(time,ids.data(),3,first.data());
-        animation->SampleIndividualTransformTracks(time,ids.data(),3,second.data());
-        animation->SampleIndividualTransformTracks(duration*0.75f,ids.data(),3,later.data());
-        bool finite=true,repeat=true;
-        float maxDelta=0;
-        for (std::size_t n=0;n<ids.size();++n) {
-            std::array<float,12> a{},b{},c{};
-            std::memcpy(a.data(),&first[n],sizeof(first[n]));
-            std::memcpy(b.data(),&second[n],sizeof(second[n]));
-            std::memcpy(c.data(),&later[n],sizeof(later[n]));
-            // Ignore SIMD padding lanes for translation and scale.
-            for (unsigned lane=0;lane<12;++lane) {
-                if(lane==3 || lane==11) continue;
-                finite=finite && std::isfinite(a[lane]) && std::isfinite(b[lane]) && std::isfinite(c[lane]);
-                repeat=repeat && std::abs(a[lane]-b[lane])<0.00001f;
-                maxDelta=std::max(maxDelta,std::abs(a[lane]-c[lane]));
-            }
-        }
-        Log("HKX native sampling baseline: "+std::string(finite&&repeat?"PASS":"INCONCLUSIVE")+
-            " frames="+std::to_string(frames)+" tracks=3 repeated time="+std::to_string(time)+
-            " max time-varying component delta="+std::to_string(maxDelta));
-        Log("HKX sampling stage 26: SKIP independent object unavailable; native baseline only");
+        Log("HKX native sampling baseline: SKIP direct sampling removed after null offset-array crash");
+        Log("HKX sampling stage 26: SKIP no verified independent sampler; read-only diagnostics");
+
 
 
 
