@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -802,7 +802,7 @@ namespace {
     // own immutable descriptor. Test uses resident wrapper as numeric value.
     // Windows ABI harness saves nonvolatile R13 and maps arguments to RAX/ECX.
     bool ProbeSharedResolver(const ale::BindingObservation& low,
-        const ale::BindingObservation& high) {
+        const ale::BindingObservation& high, std::uint32_t testID=65536) {
         if (!VerifyNativeReader() || !readerTelemetry ||
             ::InterlockedCompareExchange(&readerTelemetry->hits,0,0)<=0) {
             Log("Sidecar resolver batch: SKIP live detour not verified/executed"); return false;
@@ -834,6 +834,7 @@ namespace {
         auto run=[&](std::uint32_t extendedID,std::uintptr_t expectedArray,
             const std::uintptr_t* input,std::uint32_t index,std::uintptr_t expected) {
             auto code=BuildReaderCode(address+144);
+            std::memcpy(code.data()+27,&testID,4);
             std::fill(code.begin()+42,code.begin()+55,0x90);
             const std::uint32_t nativeIndex=1;
             std::memcpy(code.data()+88,&expectedArray,8);
@@ -853,13 +854,13 @@ namespace {
             return value==expected;
         };
         const auto key=reinterpret_cast<std::uintptr_t>(slots.data());
-        const bool resolved=run(65536,key,slots.data(),1,high.wrapper);
+        const bool resolved=run(testID,key,slots.data(),1,high.wrapper);
         Log("Sidecar resolver stage 4: "+std::string(resolved?"PASS":"FAIL")+
-            " shared executable resolver ID=65536 -> observed resident wrapper; private array");
+            " shared executable resolver ID="+std::to_string(testID)+" -> wrapper address; private array");
         if (!resolved) return false;
-        const bool fallback=run(65536,key,other.data(),1,low.wrapper) &&
-            run(65536,key,slots.data(),0,low.wrapper) &&
-            run(65537,key,slots.data(),1,low.wrapper);
+        const bool fallback=run(testID,key,other.data(),1,low.wrapper) &&
+            run(testID,key,slots.data(),0,low.wrapper) &&
+            run(testID+1,key,slots.data(),1,low.wrapper);
         Log("Sidecar resolver stage 5: "+std::string(fallback?"PASS":"FAIL")+
             " wrong array/index/extended ID returns native wrapper; private array");
         return fallback;
@@ -1276,6 +1277,12 @@ namespace {
         std::array<std::uintptr_t,9> vt{};
         alignas(16) std::array<unsigned char,0xb0> view{};
         std::vector<float> expected;
+        // Private binding representation, not a Havok hkReferencedObject.
+        // No native vptr and no engine destructor. Only bounded ABI reads
+        // of binding+0x18 and wrapper+0x10 are supported.
+        alignas(16) std::array<unsigned char,0x48> bindingView{};
+        alignas(16) std::array<unsigned char,0x30> wrapperView{};
+        bool bindingReady=false;
         std::uint32_t tracks=0,floats=0;
         float time=0;
         std::uintptr_t partial=0;
@@ -1369,7 +1376,12 @@ namespace {
         independentRegistry.retire();
         const bool retired=independentRegistry.size()==0&&
             !independentRegistry.acquire(independentGeneration,999999);
+        const bool bindingLifetime=survives&&retired&&a&&b&&a->bindingReady&&b->bindingReady&&
+            a->wrapperView.data()!=b->wrapperView.data();
+        std::weak_ptr<const IndependentPayload> weakA=a,weakB=b;
         a.reset();b.reset();
+        Log("HKX binding stage 58: "+std::string(bindingLifetime&&weakA.expired()&&weakB.expired()?"PASS":"INCONCLUSIVE")+
+            " registry retirement and private binding ownership cleanup; no native destructor");
         Log("HKX independent stage 50: "+std::string(survives&&retired?"PASS":"INCONCLUSIVE")+
             " erase, retained handle, generation retirement and cleanup; no native slots");
     }
@@ -2012,6 +2024,103 @@ namespace {
             " wrapper="+(wrapperRead?dump(wrapperHeader):"unreadable"));
         Log("HKX independent stage 49: "+std::string(VerifyNativeReader()&&resolved?"PASS":"INCONCLUSIVE")+
             " native reader verified and private registry lookup available; NOT connected to native graph");
+        // Confirm only the native fields actually observed and consumed.
+        std::uintptr_t nativeLink=0,nativeAnimation=0;
+        std::uint16_t bindingFlags=0,wrapperFlags=0;
+        std::int16_t bindingRefs=0,wrapperRefs=0;
+        std::memcpy(&nativeLink,wrapperHeader.data()+0x10,8);
+        std::memcpy(&nativeAnimation,bindingHeader.data()+0x18,8);
+        std::memcpy(&bindingFlags,bindingHeader.data()+8,2);
+        std::memcpy(&bindingRefs,bindingHeader.data()+10,2);
+        std::memcpy(&wrapperFlags,wrapperHeader.data()+8,2);
+        std::memcpy(&wrapperRefs,wrapperHeader.data()+10,2);
+        const bool layoutOK=bindingRead&&wrapperRead&&nativeLink==current.binding&&
+            nativeAnimation==current.animation;
+        Log("HKX binding stage 51: "+std::string(layoutOK?"PASS":"INCONCLUSIVE")+
+            " wrapper+0x10 -> binding; binding+0x18 -> animation");
+        Log("HKX binding stage 52: SKIP native ownership ABI unproven; binding flags="+
+            std::to_string(bindingFlags)+" refs="+std::to_string(bindingRefs)+
+            " wrapper flags="+std::to_string(wrapperFlags)+" refs="+std::to_string(wrapperRefs));
+        if(!layoutOK||!resolved)return;
+        // Copy only serialized mapping data, never copy native object
+        // headers or unknown wrapper links. All pointers target owned bytes.
+        const auto* src=retained->pack.bytes.data()+retained->pack.binding;
+        const auto putPtr=[&](std::size_t field,std::uintptr_t pointer){
+            std::memcpy(retained->bindingView.data()+field,&pointer,8);
+        };
+        bool maps=true;
+        for(unsigned off:std::array<unsigned,2>{0x20,0x30}) {
+            const auto count=ale::PackU32(src+off+8);
+            const auto edge=retained->pack.edges.find(retained->pack.binding+off);
+            std::uintptr_t nativeMap=0;
+            std::memcpy(&nativeMap,bindingHeader.data()+off,8);
+            if(!count){if(nativeMap)maps=false;continue;}
+            if(edge==retained->pack.edges.end()||!privateRange(edge->second,std::size_t(count)*2)||!nativeMap){
+                maps=false;break;
+            }
+            std::vector<unsigned char> nativeBytes(std::size_t(count)*2);
+            SIZE_T copied=0;
+            const auto* owned=retained->pack.bytes.data()+edge->second;
+            if(!::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(nativeMap),
+                nativeBytes.data(),nativeBytes.size(),&copied)||copied!=nativeBytes.size()||
+                !std::equal(nativeBytes.begin(),nativeBytes.end(),owned)){maps=false;break;}
+            putPtr(off,reinterpret_cast<std::uintptr_t>(owned));
+            std::memcpy(retained->bindingView.data()+off+8,&count,4);
+            const std::uint32_t capacity=count|0x80000000u;
+            std::memcpy(retained->bindingView.data()+off+12,&capacity,4);
+        }
+        retained->bindingView[0x40]=blend;
+        const auto privateAnim=reinterpret_cast<std::uintptr_t>(retained->view.data());
+        const auto privateBinding=reinterpret_cast<std::uintptr_t>(retained->bindingView.data());
+        putPtr(0x18,privateAnim);
+        std::memcpy(retained->wrapperView.data()+0x10,&privateBinding,8);
+        retained->bindingReady=maps;
+        Log("HKX binding stage 53: "+std::string(maps?"PASS":"INCONCLUSIVE")+
+            " private wrapper/binding view and native-equivalent track maps; not engine objects");
+        if(!maps)return;
+        // Registry lookup supplies an owning handle. A raw wrapper pointer
+        // is never returned to the live engine.
+        const auto handle=independentRegistry.acquire(independentGeneration,id);
+        std::uintptr_t link=0,animationLink=0;
+        if(handle&&handle->bindingReady){
+            std::memcpy(&link,handle->wrapperView.data()+0x10,8);
+            std::memcpy(&animationLink,handle->bindingView.data()+0x18,8);
+        }
+        const bool chain=handle&&link==privateBinding&&animationLink==privateAnim;
+        Log("HKX binding stage 54: "+std::string(chain?"PASS":"INCONCLUSIVE")+
+            " extended registry -> owned wrapper -> binding -> decoder view");
+        if(!chain)return;
+        // Reuse the actual detour's executable core on private arrays only.
+        // The real descriptor stays zero; no publication of synthetic objects.
+        ale::BindingObservation low{},high{};
+        low.wrapper=current.wrapper;
+        high.wrapper=reinterpret_cast<std::uintptr_t>(handle->wrapperView.data());
+        const bool lookup=ProbeSharedResolver(low,high,id);
+        Log("HKX binding stage 55: "+std::string(lookup?"PASS":"INCONCLUSIVE")+
+            " private executable core resolved extended wrapper ID="+std::to_string(id));
+        // Scope identity uses test-owned clip storage, real graph identity
+        // from the current guarded request, and a nonzero local scope token.
+        // This is not an actual activation or OAR selection hook.
+        std::uintptr_t behavior=0;
+        ReadValue(probeCharacter+0x58,behavior);
+        ale::ClipSidecar association;
+        ale::ClipSidecar::Identity identity{
+            reinterpret_cast<std::uintptr_t>(&CurrentProbeStorage()),
+            probeCharacter,behavior,current.set,independentGeneration};
+        const auto source=CurrentProbeStorage().index;
+        const bool attached=association.attach(identity,{id,source});
+        const auto selected=association.resolve(identity,source);
+        const bool associated=attached&&selected&&selected->extended==id&&
+            independentRegistry.acquire(independentGeneration,selected->extended)==handle;
+        Log("HKX binding stage 56: "+std::string(associated?"PASS":"INCONCLUSIVE")+
+            " scoped test clip identity -> extended registry; no live clip redirection");
+        auto wrong=identity;++wrong.scope;
+        const bool fallback=associated&&!association.resolve(wrong,source)&&
+            !association.resolve(identity,static_cast<std::uint16_t>(source+1));
+        association.retire();
+        Log("HKX binding stage 57: "+std::string(fallback&&lookup&&!association.resolve(identity,source)?"PASS":"INCONCLUSIVE")+
+            " wrong identity/index and retired scope rejected; private reader fallback verified");
+
 
 
 
