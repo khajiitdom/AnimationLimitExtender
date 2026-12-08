@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1352,6 +1352,132 @@ namespace {
         for(auto b:bytes)h=(h^b)*1099511628211ULL;
         return h;
     }
+    bool nativeControlPassed[2]{};
+    bool ControlCodeMatches(std::uintptr_t address,std::size_t size,std::uint32_t expected) {
+        if(!size||size>0x400||!ExecutableInModule(address,::GetModuleHandleW(nullptr))||
+            !ExecutableInModule(address+size-1,::GetModuleHandleW(nullptr)))return false;
+        std::array<unsigned char,0x400> code{};
+        SIZE_T n=0;
+        if(!::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(address),code.data(),size,&n)||n!=size)return false;
+        std::uint32_t h=2166136261u;
+        for(std::size_t i=0;i<size;++i)h=(h^code[i])*16777619u;
+        return h==expected;
+    }
+    // No graph publication, native slot allocation, or native object refcount
+    // transfer. Constructor/destructor pair runs on aligned caller storage.
+    // The native allocator owns only the weight arrays it creates.
+    bool ProbeNativeControl(const IndependentPayload& payload,std::uintptr_t binding,bool independent) {
+        const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+        const auto ctor=base+0xbd9200, dtor=base+0xbd93b0;
+        const auto bridge=base+0xbe0aa0, assign=base+0xbe0af0;
+        const bool code=ControlCodeMatches(ctor,0xd2,0x00442dedu)&&
+            ControlCodeMatches(base+0xbe07a0,0x1aa,0x587f131fu)&&
+            ControlCodeMatches(dtor,0x7f,0x0a07ee01u)&&
+            ControlCodeMatches(base+0xbe0950,0x107,0x95a9d259u)&&
+            ControlCodeMatches(bridge,0x40,0x26601a91u)&&
+            ControlCodeMatches(assign,0x134,0xa25aaf0au)&&
+            ControlCodeMatches(payload.partial,0x308,0x80b6a004u);
+        std::array<unsigned char,4> frameCode{};
+        if(!code||!binding||!payload.tracks||payload.tracks>4096||payload.floats>4096||
+            payload.vt[8]!=base+0xc32a60||!ReadValue(payload.vt[8],frameCode)||
+            frameCode!=std::array<unsigned char,4>{0x8b,0x41,0x38,0xc3}){
+            Log("HKX control stage 76: SKIP exact-build gate");return false;
+        }
+        // Verify actual animation pointer, track fields, sampler dispatch.
+        std::uintptr_t animation=0,vt=0,partial=0;
+        std::uint32_t trackCount=0,floatCount=0;
+        if(!ReadValue(binding+0x18,animation)||!animation||
+            !ReadValue(animation,vt)||!vt||!ReadValue(vt+32,partial)||partial!=payload.partial||
+            !ReadValue(animation+0x18,trackCount)||trackCount!=payload.tracks||
+            !ReadValue(animation+0x1c,floatCount)||floatCount!=payload.floats){
+            Log("HKX control stage 78: SKIP binding/dispatch mismatch");return false;
+        }
+        struct alignas(16) Storage {std::array<unsigned char,16> head;
+            alignas(16) std::array<unsigned char,0xc0> body;
+            std::array<unsigned char,16> tail;};
+        struct alignas(16) Pose{RE::hkQsTransform value;};
+        static_assert(sizeof(Pose)==48);
+        auto storage=std::make_unique<Storage>();
+        storage->head.fill(0xa5);storage->tail.fill(0xa5);storage->body.fill(0);
+        auto* control=storage->body.data();
+        std::vector<Pose> poses(payload.tracks+2);
+        std::vector<float> floats(payload.floats+8);
+        std::memset(poses.data(),0xa5,poses.size()*48);
+        std::memset(floats.data(),0xa5,floats.size()*4);
+        for(std::size_t i=1;i<=payload.tracks;++i)std::memset(&poses[i],0xff,48);
+        for(std::size_t i=4;i<4+payload.floats;++i)floats[i]=std::numeric_limits<float>::quiet_NaN();
+        auto guard=[](const void* p,std::size_t n){
+            const auto* b=static_cast<const unsigned char*>(p);
+            return std::all_of(b,b+n,[](unsigned char c){return c==0xa5;});
+        };
+        auto getPtr=[&](std::size_t off){std::uintptr_t v=0;std::memcpy(&v,control+off,8);return v;};
+        auto getWord=[&](std::size_t off){return ale::PackU32(control+off);};
+        using Ctor=void*(*)(void*,const void*,bool,std::int32_t);
+        using Dtor=void(*)(void*);
+        using Assign=void(*)(void*,const void*);
+        using Bridge=void(*)(void*,std::int32_t,RE::hkQsTransform*,std::int32_t,float*,void*);
+        const std::string mode=independent?" independent":" native";
+        Log("HKX control stage 76: BEGIN"+mode+" placement constructor");
+        auto* result=reinterpret_cast<Ctor>(ctor)(control,reinterpret_cast<const void*>(binding),true,2);
+        // ctor+0x29 LEA RAX,[RIP+0xdb1088] -> actual derived vtable.
+        const auto derivedVT=ctor+0x30+0xdb1088;
+        const bool constructed=result==control&&getPtr(0)==derivedVT&&
+            guard(storage->head.data(),16)&&guard(storage->tail.data(),16);
+        // Check allocation metadata before any subsequent native call.
+        auto weights=[&](std::size_t offset,std::uint32_t count){
+            const auto ptr=getPtr(offset);
+            const auto size=getWord(offset+8),cap=getWord(offset+12);
+            if(size!=count||(cap&0xc0000000u)||(cap&0x3fffffffu)<std::max(count,16u)||
+                (cap&0x3fffffffu)>8192||!ptr)return false;
+            std::vector<unsigned char> bytes(count);
+            SIZE_T n=0;
+            return !count||(::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(ptr),
+                bytes.data(),bytes.size(),&n)&&n==bytes.size()&&
+                std::all_of(bytes.begin(),bytes.end(),[](unsigned char v){return v==255;}));
+        };
+        const bool weightOK=weights(0x18,payload.tracks)&&weights(0x28,payload.floats);
+        const bool attached=getPtr(0x38)==binding;
+        const bool emptyListeners=getPtr(0x40)==0&&getWord(0x48)==0&&getWord(0x4c)==0x80000000u&&
+            getPtr(0xa8)==0&&getWord(0xb0)==0&&getWord(0xb4)==0x80000000u&&getPtr(0xb8)==0;
+        Log("HKX control stage 76: "+std::string(constructed?"PASS":"INCONCLUSIVE")+mode);
+        Log("HKX control stage 77: "+std::string(weightOK?"PASS":"INCONCLUSIVE")+mode+" track weight arrays");
+        Log("HKX control stage 78: "+std::string(attached?"PASS":"INCONCLUSIVE")+mode+" constructor binding link");
+        if(!constructed||!weightOK||!attached||!emptyListeners){
+            // An unexpected object shape is not safe to destroy. Quarantine
+            // the caller storage, rather than free unknown native arrays.
+            storage.release();
+            Log("HKX control stage 82: SKIP unexpected constructed state; quarantined storage");
+            return false;
+        }
+        std::memcpy(control+0x10,&payload.time,4);
+        Log("HKX control stage 79: BEGIN"+mode+" partial-track bridge");
+        reinterpret_cast<Bridge>(bridge)(control,static_cast<std::int32_t>(payload.tracks),&poses[1].value,
+            static_cast<std::int32_t>(payload.floats),floats.data()+4,nullptr);
+        bool equal=guard(&poses.front(),48)&&guard(&poses.back(),48)&&guard(floats.data(),16)&&
+            guard(floats.data()+floats.size()-4,16)&&guard(storage->head.data(),16)&&guard(storage->tail.data(),16);
+        std::size_t j=0;
+        auto compare=[&](float v){if(j>=payload.expected.size()||!std::isfinite(v)||
+            std::abs(v-payload.expected[j])>0.00001f)equal=false;++j;};
+        for(std::size_t i=1;i<=payload.tracks;++i){
+            std::array<float,12> v{};std::memcpy(v.data(),&poses[i],48);
+            for(unsigned k=0;k<12;++k)if(k!=3&&k!=11)compare(v[k]);
+        }
+        for(std::size_t i=4;i<4+payload.floats;++i)compare(floats[i]);
+        equal=equal&&j==payload.expected.size();
+        Log("HKX control stage 79: "+std::string(equal?"PASS":"INCONCLUSIVE")+mode+" control-mediated sampling");
+        Log("HKX control stage 80: "+std::string(equal?"PASS":"INCONCLUSIVE")+mode+" pose components="+std::to_string(j));
+        // Null assignment skips the weight resizing path. Dtor frees the
+        // still-owned arrays. Never invoke a deleting destructor.
+        reinterpret_cast<Assign>(assign)(control,nullptr);
+        const bool detached=getPtr(0x38)==0;
+        Log("HKX control stage 82: BEGIN"+mode+" non-deleting destructor");
+        reinterpret_cast<Dtor>(dtor)(control);
+        const bool cleaned=detached&&getPtr(0x18)==0&&getWord(0x20)==0&&getWord(0x24)==0x80000000u&&
+            getPtr(0x28)==0&&getWord(0x30)==0&&getWord(0x34)==0x80000000u&&
+            guard(storage->head.data(),16)&&guard(storage->tail.data(),16);
+        Log("HKX control stage 82: "+std::string(cleaned?"PASS":"INCONCLUSIVE")+mode+" detach and array cleanup");
+        return equal&&cleaned;
+    }
     void ProbeAfterNativeRelease() {
         const auto id=IndependentProbeID();
         const auto payload=independentRegistry.acquire(independentGeneration,id);
@@ -1413,6 +1539,26 @@ namespace {
         same=same&&j==payload->expected.size()&&PayloadDigest(payload->pack.bytes)==payload->digest;
         Log("HKX independent stage 44: "+std::string(same?"PASS":"INCONCLUSIVE")+
             " post-release pose equivalence id="+std::to_string(id)+" components="+std::to_string(j));
+        if(!same||!payload->bindingReady||!nativeControlPassed[activeLiveProbe]){
+            Log("HKX control stage 81: SKIP native control or private payload prerequisite");return;
+        }
+        // Stable local ABI views; install the exact partial sampler in slot 4
+        // of a private table, never publish a synthetic vtable to live graph.
+        auto vt=payload->vt;vt[4]=payload->partial;
+        alignas(16) auto view=payload->view;
+        alignas(16) auto bindingView=payload->bindingView;
+        const auto table=reinterpret_cast<std::uintptr_t>(vt.data());
+        const auto animation=reinterpret_cast<std::uintptr_t>(view.data());
+        std::memcpy(view.data(),&table,8);
+        std::memcpy(bindingView.data()+0x18,&animation,8);
+        const bool independentOK=ProbeNativeControl(*payload,reinterpret_cast<std::uintptr_t>(bindingView.data()),true);
+        Log("HKX control stage 81: "+std::string(independentOK?"PASS":"INCONCLUSIVE")+
+            " extended ID="+std::to_string(id)+" isolated control with private binding after native unload");
+        const bool unchanged=PayloadDigest(payload->pack.bytes)==payload->digest&&
+            independentRegistry.acquire(independentGeneration,id)==payload;
+        Log("HKX control stage 83: "+std::string(independentOK&&unchanged?"PASS":"INCONCLUSIVE")+
+            " payload survived control destruction; no live graph publication");
+
     }
     void FinishIndependentRegistry() {
         auto a=independentRegistry.acquire(independentGeneration,65536);
@@ -2175,6 +2321,7 @@ namespace {
         Log("HKX binding stage 54: "+std::string(chain?"PASS":"INCONCLUSIVE")+
             " extended registry -> owned wrapper -> binding -> decoder view");
         if(!chain)return;
+        nativeControlPassed[activeLiveProbe]=ProbeNativeControl(*handle,current.binding,false);
         // Reuse the actual detour's executable core on private arrays only.
         // The real descriptor stays zero; no publication of synthetic objects.
         ale::BindingObservation low{},high{};
@@ -2308,9 +2455,9 @@ namespace {
             SnapshotLoaderEntry(ctor+0x240,"animation control time update candidate");
             Log("HKX control stage 71: "+std::string(baseDtor?"PASS":"INCONCLUSIVE")+
                 " destructor targets captured; no destructor invocation");
-            Log("HKX control stage 72: SKIP base constructor/destructor internals not yet verified");
-            Log("HKX control stage 73: SKIP native attachment not authorized");
-            Log("HKX control stage 74: SKIP native control lifetime not established");
+            Log("HKX control stage 72: superseded by stage 76 isolated constructor");
+            Log("HKX control stage 73: superseded by stage 78 isolated attachment");
+            Log("HKX control stage 74: superseded by stage 82 isolated cleanup");
 
         }
         Log("HKX binding stage 65: SKIP engine consumption requires finished animation/binding, verified control ABI and lifetime; private chain="+
