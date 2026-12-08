@@ -59,7 +59,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.9 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -953,6 +953,8 @@ namespace {
     static_assert(sizeof(QueueContextStorage)==sizeof(RE::hkbContext));
     static_assert(offsetof(QueueContextStorage,character)==0);
     QueueContextStorage probeContextBank[4]{};
+    QueueProbeStorage leaseStorageBank[2]{};
+    QueueContextStorage leaseContextBank[2]{};
     QueueContextStorage& CurrentProbeContext() { return probeContextBank[2*activeLiveProbe+(liveReload?1:0)]; }
     void StopProbeRetry() {
         probeRetryActive.store(false,std::memory_order_release);
@@ -980,8 +982,12 @@ namespace {
         auto* binding=reinterpret_cast<RE::hkaAnimationBinding*>(current.binding);
         std::uint16_t flags=0;
         std::int16_t baseline=0, acquired=0, released=0;
-        if (!ReadValue(current.binding+8,flags) || !(flags&0x7fff) ||
-            !ReadValue(current.binding+0xa,baseline) || baseline<=0 || baseline>=32760) {
+        const bool flagsRead=ReadValue(current.binding+8,flags);
+        const bool countRead=ReadValue(current.binding+0xa,baseline);
+        Log("Sidecar ownership header: flags="+std::to_string(flags)+" readable="+std::to_string(flagsRead)+
+            " allocatedSize="+std::to_string(flags&0x7fff)+" refCount="+std::to_string(baseline)+
+            " readable="+std::to_string(countRead));
+        if (!flagsRead || !(flags&0x7fff) || !countRead || baseline<=0 || baseline>=32760) {
             Log("Sidecar ownership stage 6: SKIP reference header not eligible"); return;
         }
         // No additional allocation after attaching, except the registry
@@ -1024,6 +1030,78 @@ namespace {
             "; loader request still held; no ownership retained across native Unload");
     }
 
+    // A native loader lease, not a direct reference to packfile objects.
+    // Keep a second persistent dummy alive during release of the first.
+    // No asset bundle pointer guessed, no new native slot, no graph mutation.
+    void ReportBundleHeader(const ale::BindingObservation& binding) {
+        std::uintptr_t array=0;
+        std::int32_t size=0;
+        std::uint32_t capacityFlags=0;
+        const bool readable=ReadValue(binding.set+0x20,array) &&
+            ReadValue(binding.set+0x28,size) && ReadValue(binding.set+0x2c,capacityFlags);
+        const auto capacity=capacityFlags&0x3fffffffu;
+        const bool plausible=readable && size>=0 && size<=1000000 &&
+            static_cast<std::uint32_t>(size)<=capacity && (!size || array);
+        Log("Sidecar asset bundle header: "+std::string(plausible?"plausible":"unavailable/unknown")+
+            " size="+std::to_string(size)+" capacity="+std::to_string(capacity)+
+            "; no bundle-to-binding association proven; no bundle dereference");
+    }
+    bool AcquireSecondLease(RE::AnimationFileManagerSingleton* loader,std::uintptr_t table,
+        const ale::BindingObservation& before) {
+        if (liveReload || activeLiveProbe>=2 || !VerifyNativeReader()) return false;
+        auto& storage=leaseStorageBank[activeLiveProbe];
+        auto& context=leaseContextBank[activeLiveProbe];
+        if (storage.index!=0xffff || storage.userData!=0) return false;
+        std::uintptr_t queue=0;
+        if (!ReadValue(table+8,queue) ||
+            !ExecutableInModule(queue,::GetModuleHandleW(L"AnimationInjector.dll"))) {
+            Log("Sidecar lease stage 9: SKIP queue owner unknown"); return false;
+        }
+        // All allocations and log construction occur outside the native
+        // request interval where possible. Persistent storage never reused.
+        storage.index=CurrentProbeStorage().index;
+        context.character=CurrentProbeContext().character;
+        const auto result=reinterpret_cast<FileFn>(queue)(loader,
+            *reinterpret_cast<const RE::hkbContext*>(&context),
+            reinterpret_cast<RE::hkbClipGenerator*>(&storage),nullptr);
+        const bool acquired=result==1 && (storage.userData==4 || storage.userData==12);
+        // Even if residency verification is inconclusive, release a known
+        // acquired request below. Pending/unknown requests are not reused.
+        Log("Sidecar lease stage 9: "+std::string(acquired?"PASS":"INCONCLUSIVE")+
+            " independent Queue result="+std::to_string(result)+" userData="+
+            std::to_string(storage.userData)+" extendedID="+std::to_string(65536u+activeLiveProbe)+
+            "; same existing native slot; no new binding");
+        return acquired;
+    }
+    bool ReleaseSecondLease(RE::AnimationFileManagerSingleton* loader,FileFn unload,
+        const ale::BindingObservation& before,const ale::BindingObservation& after) {
+        auto& storage=leaseStorageBank[activeLiveProbe];
+        auto& context=leaseContextBank[activeLiveProbe];
+        const bool resident=CurrentProbeStorage().userData==0 &&
+            after.state==ale::Residency::resident && before.set==after.set &&
+            before.wrapper==after.wrapper && before.binding==after.binding &&
+            before.animation==after.animation;
+        Log("Sidecar lease stage 10: "+std::string(resident?"PASS":"INCONCLUSIVE")+
+            " original request released; second request holds same resident identity");
+        // Avoid dereferencing stale objects. Release own request only if
+        // current native set and wrapper still match, with known userData.
+        if (before.set!=after.set || before.wrapper!=after.wrapper ||
+            (storage.userData!=4 && storage.userData!=12)) {
+            Log("Sidecar lease stage 11: INCONCLUSIVE identity changed; request retained"); return false;
+        }
+        const auto result=unload(loader,*reinterpret_cast<const RE::hkbContext*>(&context),
+            reinterpret_cast<RE::hkbClipGenerator*>(&storage),nullptr);
+        ale::BindingObservation final{};
+        const auto desc=LoaderBindingSnapshot(probeCharacter,storage.index,&final);
+        const bool released=storage.userData==0 && final.set==before.set &&
+            final.wrapper==before.wrapper &&
+            (final.state==ale::Residency::absent || final.state==ale::Residency::resident);
+        Log("Sidecar lease stage 11: "+std::string(released?"PASS":"INCONCLUSIVE")+
+            " second Unload result="+std::to_string(result)+" userData="+
+            std::to_string(storage.userData)+" binding={"+desc+"}; no slot reuse authorized");
+        return released && resident;
+    }
+
     void ReleaseLiveProbe(const ale::BindingObservation& before) {
         if (!probeOwnReference || probeReleased ||
             before.set!=probeSet || before.wrapper!=probeWrapper ||
@@ -1045,9 +1123,11 @@ namespace {
         try { ProbeExtendedShadow(probeCharacter,CurrentProbeStorage().index,before); }
         catch (...) { Log("Sidecar shadow: allocation/observation failed"); }
         if (!liveReload) {
-            try { ProbeBindingOwnership(before); }
+            try { ReportBundleHeader(before); ProbeBindingOwnership(before); }
             catch (...) { Log("Sidecar ownership: INCONCLUSIVE exception; scoped references released"); }
         }
+        auto* loader=reinterpret_cast<RE::AnimationFileManagerSingleton*>(address);
+        const bool secondLease=AcquireSecondLease(loader,table,before);
         probeReleased=true;
         const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&CurrentProbeContext());
         const auto priorState=CurrentProbeStorage().userData;
@@ -1060,6 +1140,10 @@ namespace {
         Log("Live probe: Unload result="+std::to_string(result)+" userData="+
             std::to_string(priorState)+"->"+std::to_string(CurrentProbeStorage().userData)+
             " binding={"+desc+"}; shared slot never reusable by ALE");
+        if (secondLease && !ReleaseSecondLease(loader,reinterpret_cast<FileFn>(entry),before,after))
+            livePhase=LivePhase::failed;
+        else if (!liveReload && leaseStorageBank[activeLiveProbe].userData!=0)
+            livePhase=LivePhase::failed;
     }
     void TryProbeLoad(bool usePandora) {
         if (!nativeEnabled) return;
