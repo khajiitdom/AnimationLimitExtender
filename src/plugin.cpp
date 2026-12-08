@@ -59,7 +59,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.0 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.1 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1102,6 +1102,94 @@ namespace {
         return released && resident;
     }
 
+    QueueProbeStorage multiLeaseStorage[2]{};
+    QueueContextStorage multiLeaseContext[2]{};
+    bool multiLeaseAttempted=false;
+    void ProbeMultiLeaseRegistry(RE::AnimationFileManagerSingleton* loader,
+        std::uintptr_t table, FileFn unload, const ale::BindingObservation& first) {
+        if (multiLeaseAttempted || liveReload || !VerifyNativeReader()) return;
+        // Find another already-resident binding in the exact same set.
+        // Bound the scan; no Queue for an absent asset in this experiment.
+        std::uintptr_t array=0,slot=0,binding=0;
+        std::int32_t count=0;
+        if (!ReadValue(first.set+0x10,array) || !array ||
+            !ReadValue(first.set+0x18,count) || count<=0 || count>65534) return;
+        const auto source=CurrentProbeStorage().index;
+        std::uint16_t second=0xffff;
+        ale::BindingObservation other{};
+        for (int n=0;n<count && n<4096;++n) {
+            if (n==source || !ReadValue(array+8ULL*n,slot) || !slot ||
+                slot==first.wrapper || !ReadValue(slot+0x10,binding) ||
+                !binding || binding==first.binding) continue;
+            LoaderBindingSnapshot(probeCharacter,static_cast<std::uint16_t>(n),&other);
+            if (other.state==ale::Residency::resident && other.set==first.set &&
+                other.animation && other.animation!=first.animation) {
+                second=static_cast<std::uint16_t>(n); break;
+            }
+        }
+        if (second==0xffff) {
+            Log("Sidecar registry stage 12: WAIT distinct resident binding unavailable in first 4096 slots");
+            return;
+        }
+        std::uintptr_t queue=0;
+        if (!ReadValue(table+8,queue) ||
+            !ExecutableInModule(queue,::GetModuleHandleW(L"AnimationInjector.dll"))) return;
+        // Reserve all registry storage before acquiring native requests.
+        struct Entry { std::uint32_t id; std::uint16_t native; ale::BindingObservation observed; bool held=false; };
+        std::array<Entry,2> registry{{{65536u,source,first,false},{65537u,second,other,false}}};
+        multiLeaseAttempted=true;
+        for (std::size_t i=0;i<registry.size();++i) {
+            auto& e=registry[i];
+            auto& storage=multiLeaseStorage[i];
+            auto& context=multiLeaseContext[i];
+            storage.index=e.native; context.character=CurrentProbeContext().character;
+            const auto result=reinterpret_cast<FileFn>(queue)(loader,
+                *reinterpret_cast<const RE::hkbContext*>(&context),
+                reinterpret_cast<RE::hkbClipGenerator*>(&storage),nullptr);
+            e.held=result==1 && (storage.userData==4 || storage.userData==12);
+            if (!e.held) break;
+        }
+        const auto same=[&](const Entry& e) {
+            ale::BindingObservation actual{};
+            LoaderBindingSnapshot(probeCharacter,e.native,&actual);
+            return actual.state==ale::Residency::resident && actual.set==e.observed.set &&
+                actual.wrapper==e.observed.wrapper && actual.binding==e.observed.binding &&
+                actual.animation==e.observed.animation;
+        };
+        const auto lookup=[&](std::uint32_t id)->const Entry* {
+            for (const auto& e:registry) if (e.id==id && e.held) return &e;
+            return nullptr;
+        };
+        const bool both=registry[0].held && registry[1].held;
+        const bool distinct=both && same(registry[0]) && same(registry[1]) &&
+            lookup(65536u)==&registry[0] && lookup(65537u)==&registry[1] &&
+            !lookup(0) && !lookup(65535u) && !lookup(65538u);
+        // Release in reverse order; do not publish native pointers or reuse
+        // storage for uncertain requests. Native loader owns actual lifetime.
+        bool released=true, isolated=false;
+        for (int i=1;i>=0;--i) {
+            auto& e=registry[i];
+            auto& storage=multiLeaseStorage[i];
+            if (!e.held) { released= released && storage.userData==0; continue; }
+            ale::BindingObservation current{};
+            LoaderBindingSnapshot(probeCharacter,e.native,&current);
+            if (current.set!=e.observed.set || current.wrapper!=e.observed.wrapper ||
+                (storage.userData!=4 && storage.userData!=12)) { released=false; continue; }
+            unload(loader,*reinterpret_cast<const RE::hkbContext*>(&multiLeaseContext[i]),
+                reinterpret_cast<RE::hkbClipGenerator*>(&storage),nullptr);
+            if (storage.userData==0) e.held=false;
+            else released=false;
+            if (i==1 && distinct) isolated=!lookup(65537u) && lookup(65536u) && same(registry[0]);
+        }
+        Log("Sidecar registry stage 12: "+std::string(both?"PASS":"INCONCLUSIVE")+
+            " two concurrent loader leases native="+std::to_string(source)+","+std::to_string(second));
+        Log("Sidecar registry stage 13: "+std::string(distinct?"PASS":"INCONCLUSIVE")+
+            " IDs 65536 and 65537 resolve distinct resident bindings");
+        Log("Sidecar registry stage 14: "+std::string(released&&isolated&&!lookup(65536u)&&!lookup(65537u)?"PASS":"INCONCLUSIVE")+
+            " reverse release and independent lookup invalidation; existing native slots only");
+        if (!released) Log("Sidecar registry: uncertain request retained in process-lifetime storage");
+    }
+
     void ReleaseLiveProbe(const ale::BindingObservation& before) {
         if (!probeOwnReference || probeReleased ||
             before.set!=probeSet || before.wrapper!=probeWrapper ||
@@ -1127,6 +1215,8 @@ namespace {
             catch (...) { Log("Sidecar ownership: INCONCLUSIVE exception; scoped references released"); }
         }
         auto* loader=reinterpret_cast<RE::AnimationFileManagerSingleton*>(address);
+        try { ProbeMultiLeaseRegistry(loader,table,reinterpret_cast<FileFn>(entry),before); }
+        catch (...) { Log("Sidecar registry: INCONCLUSIVE exception; persistent request storage not recycled"); }
         const bool secondLease=AcquireSecondLease(loader,table,before);
         probeReleased=true;
         const auto& ctx=*reinterpret_cast<const RE::hkbContext*>(&CurrentProbeContext());
