@@ -56,7 +56,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -250,168 +250,121 @@ namespace {
             std::to_string(std::size(sites))+" reference byte anchors matched; read-only, not complete coverage");
     }
 
-    // First actual native patch: remove redundant second narrowing ONLY.
-    // ECX already comes from movzx ecx,word [rbx+70] in the verified block.
-    // Preserve flags, instruction length, and all native indices. No producer
-    // of extended indices is installed yet. Do not touch the sentinel or loader.
-    bool activationWidened=false;
-    constexpr std::array<unsigned char,29> activationLookupOriginal{
+    // Keep both OAR unsigned signatures intact for Animation Injector.
+    // Intercept AFTER the existing bounds check and narrowing, at +179.
+    // Replay the native array access and test, with test last to restore flags.
+    constexpr std::array<unsigned char,34> activationLookupOriginal{
         0x0f,0xb7,0x4b,0x70,0x4c,0x89,0xac,0x24,0x20,0x01,0x00,0x00,
         0x3b,0x4a,0x18,0x7d,0x17,0x48,0x8b,0x42,0x10,
-        0x48,0x0f,0xb7,0xc9,0x4c,0x8b,0x2c,0xc8
+        0x48,0x0f,0xb7,0xc9,0x4c,0x8b,0x2c,0xc8,0x4d,0x85,0xed,0x74,0x09
     };
-    constexpr auto ActivationLookupWidened() {
-        auto bytes=activationLookupOriginal;
-        bytes[21]=0x90; bytes[22]=0x90; bytes[23]=0x89;
-        // fourth byte C9 unchanged: nop; nop; mov ecx,ecx
-        return bytes;
-    }
-    void InstallActivationWidening() {
-        if (!nativeEnabled || activationWidened) return;
-        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
-        const auto block=fn.address()+0x160;
-        const auto cell=fn.address()+0x170;
-        std::array<unsigned char,29> actual{};
-        SIZE_T n=0;
-        if ((cell&7) || !ExecutableInModule(block,::GetModuleHandleW(nullptr)) ||
-            !ExecutableInModule(block+actual.size()-1,::GetModuleHandleW(nullptr)) ||
-            !::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(block),
-                actual.data(),actual.size(),&n) || n!=actual.size() || actual!=activationLookupOriginal) {
-            Log("Sidecar native widening: full block mismatch or alignment invalid; skipped"); return;
-        }
-        // Patch three bytes in a single aligned 8-byte compare/exchange.
-        // The final C9 byte lies in the next word and is unchanged.
-        const auto desiredBlock=ActivationLookupWidened();
-        LONG64 expected=0,desired=0;
-        std::memcpy(&expected,activationLookupOriginal.data()+16,8);
-        std::memcpy(&desired,desiredBlock.data()+16,8);
-        DWORD old=0;
-        auto* ptr=reinterpret_cast<volatile LONG64*>(cell);
-        if (!::VirtualProtect(reinterpret_cast<void*>(cell),8,PAGE_EXECUTE_READWRITE,&old)) {
-            Log("Sidecar native widening: protection change failed; skipped"); return;
-        }
-        const auto prior=::InterlockedCompareExchange64(ptr,desired,expected);
-        const bool wrote=prior==expected;
-        const bool flushed=!wrote || ::FlushInstructionCache(::GetCurrentProcess(),
-            reinterpret_cast<const void*>(cell),8)!=0;
-        DWORD ignored=0;
-        const bool restored=::VirtualProtect(reinterpret_cast<void*>(cell),8,old,&ignored)!=0;
-        activationWidened=wrote;
-        Log("Sidecar native widening: "+std::string(wrote?"INSTALLED":"CAS mismatch; skipped")+
-            " ID=59252 +0x175 movzx rcx,cx -> nop;nop;mov ecx,ecx; flush="+
-            (flushed?"ok":"FAILED")+" protection restore="+(restored?"ok":"FAILED")+
-            "; native producer unchanged; no extended playback");
-    }
-    bool VerifyNativeReader();
-    void VerifyActivationWidening() {
-        if (!activationWidened) return;
-        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
-        std::array<unsigned char,29> actual{};
-        SIZE_T n=0;
-        const bool ok=::ReadProcessMemory(::GetCurrentProcess(),
-            reinterpret_cast<const void*>(fn.address()+0x160),actual.data(),actual.size(),&n) &&
-            n==actual.size() && actual==ActivationLookupWidened();
-        Log("Sidecar native widening: DataLoaded "+std::string((ok||VerifyNativeReader())?"VERIFIED":"CHANGED/UNKNOWN; no reapply"));
-    }
-
-    // Native reader interception: replay the entire overwritten instruction
-    // pair, capture the selected index AFTER replacement selection, then resume
-    // at the original bounds check. No C++ calls, no new stack frame.
-    // Private aligned telemetry lives in the SKSE trampoline allocation.
-    struct alignas(8) ReaderTelemetry {
-        volatile LONG hits;
-        volatile LONG selected;
-    };
+    struct alignas(8) ReaderTelemetry { volatile LONG hits; volatile LONG selected; };
     ReaderTelemetry* readerTelemetry=nullptr;
     std::uintptr_t readerStub=0;
     bool readerInstalled=false;
-    std::array<unsigned char,29> ReaderPatchedBlock() {
-        auto bytes=ActivationLookupWidened();
-        bytes[0]=0xe9;
+    std::array<unsigned char,34> ReaderPatchedBlock() {
+        auto bytes=activationLookupOriginal;
         const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
         const auto displacement=static_cast<std::int32_t>(
-            static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(fn.address()+0x165));
-        std::memcpy(bytes.data()+1,&displacement,4);
-        bytes[5]=bytes[6]=bytes[7]=0x90;
+            static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(fn.address()+0x17e));
+        bytes[25]=0xe9;
+        std::memcpy(bytes.data()+26,&displacement,4);
+        bytes[30]=bytes[31]=0x90;
         return bytes;
     }
-    void InstallNativeReader() {
-        if (!nativeEnabled || !activationWidened || readerInstalled) return;
+    bool ReadActivationBlock(std::array<unsigned char,34>& actual) {
         const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
-        const auto block=fn.address()+0x160;
-        std::array<unsigned char,29> actual{};
         SIZE_T n=0;
-        if ((block&7) || !::ReadProcessMemory(::GetCurrentProcess(),
-            reinterpret_cast<const void*>(block),actual.data(),actual.size(),&n) ||
-            n!=actual.size() || actual!=ActivationLookupWidened()) {
-            Log("Sidecar batch stage 1: SKIP reader block mismatch"); return;
+        return ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(fn.address()+0x160),
+            actual.data(),actual.size(),&n) && n==actual.size();
+    }
+    void ReportUnsignedSignature(const char* phase) {
+        std::array<unsigned char,34> actual{};
+        const bool readable=ReadActivationBlock(actual);
+        const bool match=readable && actual[0]==0x0f && actual[1]==0xb7 &&
+            actual[22]==0x0f && actual[23]==0xb7;
+        Log("Sidecar compatibility: "+std::string(phase)+" unsigned signature "+
+            (match?"PASS":"FAIL/UNKNOWN")+"; Animation Injector detection bytes unchanged by ALE");
+    }
+    void InstallNativeReader() {
+        if (!nativeEnabled || readerInstalled) return;
+        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
+        const auto site=fn.address()+0x179;
+        const auto cell=fn.address()+0x178;
+        std::array<unsigned char,34> actual{};
+        if ((cell&7) || !ExecutableInModule(site,::GetModuleHandleW(nullptr)) ||
+            !ReadActivationBlock(actual) || actual!=activationLookupOriginal) {
+            Log("Sidecar batch stage 1: SKIP full unsigned lookup block mismatch"); return;
         }
         auto& trampoline=SKSE::GetTrampoline();
-        constexpr std::size_t allocation=64;
+        constexpr std::size_t allocation=71;
         if (trampoline.free_size()<allocation) {
             Log("Sidecar batch stage 1: SKIP insufficient trampoline"); return;
         }
-        auto* memory=static_cast<unsigned char*>(trampoline.allocate(allocation));
-        if (!memory) { Log("Sidecar batch stage 1: SKIP allocation failed"); return; }
-        readerStub=reinterpret_cast<std::uintptr_t>(memory);
-        const auto delta=static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(block+5);
-        if (delta < -2147483647LL-1 || delta>2147483647LL || (readerStub&7)) {
-            Log("Sidecar batch stage 1: SKIP stub range/alignment"); return;
+        auto* raw=static_cast<unsigned char*>(trampoline.allocate(allocation));
+        if (!raw) { Log("Sidecar batch stage 1: SKIP allocation failed"); return; }
+        const auto rawAddress=reinterpret_cast<std::uintptr_t>(raw);
+        readerStub=(rawAddress+7u)&~std::uintptr_t{7};
+        auto* memory=reinterpret_cast<unsigned char*>(readerStub);
+        const auto delta=static_cast<std::intptr_t>(readerStub)-static_cast<std::intptr_t>(site+5);
+        Log("Sidecar trampoline: raw="+std::to_string(rawAddress)+" aligned="+
+            std::to_string(readerStub)+" rel32="+std::to_string(delta));
+        if (delta < -2147483647LL-1 || delta>2147483647LL) {
+            Log("Sidecar batch stage 1: SKIP rel32 out of range"); return;
         }
-        // 0..11 replay movzx ecx,[rbx+70]; mov [rsp+120],r13.
-        // 12..17 mov [rip+36],ecx -> selected at +54? use aligned +52.
-        // 18..24 lock inc dword [rip+23] -> hits at +48.
-        // 25..38 jmp qword [rip+0], target at +31.
+        // 0..3 native mov r13,[rax+rcx*8]
+        // 4..9 mov [rip+42],ecx -> selected +52
+        // 10..16 lock inc [rip+31] -> hits +48
+        // 17..19 test r13,r13 (restores original flags)
+        // 20..25 jmp [rip+0]; absolute resume address at +26
         std::array<unsigned char,64> code{};
-        std::copy_n(activationLookupOriginal.begin(),12,code.begin());
-        const unsigned char tail[]{
-            0x89,0x0d,0x22,0,0,0, // next +18, selected +52
-            0xf0,0xff,0x05,0x17,0,0,0, // next +25, hits +48
-            0xff,0x25,0,0,0,0 // next +31
+        const unsigned char instructions[]{
+            0x4c,0x8b,0x2c,0xc8,
+            0x89,0x0d,0x2a,0,0,0,
+            0xf0,0xff,0x05,0x1f,0,0,0,
+            0x4d,0x85,0xed,
+            0xff,0x25,0,0,0,0
         };
-        std::copy(std::begin(tail),std::end(tail),code.begin()+12);
-        const auto resume=block+12;
-        std::memcpy(code.data()+31,&resume,8);
+        std::copy(std::begin(instructions),std::end(instructions),code.begin());
+        const auto resume=fn.address()+0x180;
+        std::memcpy(code.data()+26,&resume,8);
         std::memcpy(memory,code.data(),code.size());
         readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+48);
-        if (!::FlushInstructionCache(::GetCurrentProcess(),memory,allocation)) {
+        if (!::FlushInstructionCache(::GetCurrentProcess(),memory,code.size())) {
             readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP stub flush failed"); return;
         }
         const auto patch=ReaderPatchedBlock();
         LONG64 expected=0,desired=0;
-        std::memcpy(&expected,actual.data(),8);
-        std::memcpy(&desired,patch.data(),8);
+        std::memcpy(&expected,actual.data()+24,8);
+        std::memcpy(&desired,patch.data()+24,8);
         DWORD old=0;
-        if (!::VirtualProtect(reinterpret_cast<void*>(block),8,PAGE_EXECUTE_READWRITE,&old)) {
+        if (!::VirtualProtect(reinterpret_cast<void*>(cell),8,PAGE_EXECUTE_READWRITE,&old)) {
             readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP protection failed"); return;
         }
-        const bool wrote=::InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block),
+        const bool wrote=::InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(cell),
             desired,expected)==expected;
         const bool flushed=!wrote || ::FlushInstructionCache(::GetCurrentProcess(),
-            reinterpret_cast<void*>(block),8)!=0;
+            reinterpret_cast<void*>(cell),8)!=0;
         DWORD ignored=0;
-        const bool restored=::VirtualProtect(reinterpret_cast<void*>(block),8,old,&ignored)!=0;
+        const bool restored=::VirtualProtect(reinterpret_cast<void*>(cell),8,old,&ignored)!=0;
         readerInstalled=wrote;
         if (!wrote) readerTelemetry=nullptr;
         Log("Sidecar batch stage 1: "+std::string(wrote&&flushed&&restored?"PASS":wrote?"WARNING":"SKIP")+
-            " native reader detour; flush="+(flushed?"ok":"FAILED")+
-            " restore="+(restored?"ok":"FAILED")+"; original index preserved");
+            " native binding lookup detour +0x179; flush="+(flushed?"ok":"FAILED")+
+            " restore="+(restored?"ok":"FAILED")+"; both unsigned signatures preserved");
     }
     bool VerifyNativeReader() {
         if (!readerInstalled) return false;
-        const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
-        std::array<unsigned char,29> actual{};
-        SIZE_T n=0;
-        return ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(fn.address()+0x160),
-            actual.data(),actual.size(),&n) && n==actual.size() && actual==ReaderPatchedBlock();
+        std::array<unsigned char,34> actual{};
+        return ReadActivationBlock(actual) && actual==ReaderPatchedBlock();
     }
     void ReportNativeReader() {
         if (!readerInstalled || !readerTelemetry) { Log("Sidecar batch stage 2: SKIP reader not installed"); return; }
-        if (!VerifyNativeReader()) { Log("Sidecar batch stage 2: FAIL reader bytes changed"); return; }
+        if (!VerifyNativeReader()) { Log("Sidecar batch stage 2: FAIL lookup bytes changed"); return; }
         const auto hits=::InterlockedCompareExchange(&readerTelemetry->hits,0,0);
         const auto index=::InterlockedCompareExchange(&readerTelemetry->selected,0,0);
         Log("Sidecar batch stage 2: "+std::string(hits>0?"PASS":"WAIT")+
-            " native reader hits="+std::to_string(hits)+" last selected="+std::to_string(index)+
+            " native binding lookup hits="+std::to_string(hits)+" last selected="+std::to_string(index)+
             "; telemetry is global, not paired to a clip");
     }
 
@@ -707,7 +660,7 @@ namespace {
         SIZE_T n=0;
         if (!::ReadProcessMemory(::GetCurrentProcess(),
             reinterpret_cast<const void*>(activate.address()+0x160),actual.data(),actual.size(),&n) ||
-            n!=actual.size() || (actual!=expected && (!activationWidened || actual!=ActivationLookupWidened()) && (!readerInstalled || actual!=ReaderPatchedBlock()))) {
+            n!=actual.size() || (actual!=expected && !VerifyNativeReader())) {
             Log("Sidecar isolated lookup: native reference block changed; skipped");
             return;
         }
@@ -1474,16 +1427,16 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(128); InstallActivationWidening(); InstallNativeReader(); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(128); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); VerifyActivationWidening(); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
                 }
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); ReportUnsignedSignature("PostLoadGame"); ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
