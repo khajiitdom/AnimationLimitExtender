@@ -62,7 +62,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1732,7 +1732,133 @@ namespace {
         Log("HKX full-track stage 35: "+std::string(gridOK&&rotOK?"PASS":"INCONCLUSIVE")+
             " quaternion norm squared max error="+std::to_string(maxQuatError)+
             "; numerical plausibility only");
-        Log("HKX sampling stage 26: SKIP independent object unavailable; native full-track baseline only");
+        // A narrowly scoped ABI view for the already verified sampler,
+        // not a general-purpose Havok object. No constructors/destructors,
+        // refcount operations, publication or graph insertion.
+        if(!gridOK||!rotOK||!movedOK) {
+            Log("HKX independent stage 36: SKIP previous checks");return;
+        }
+        // Only the sampler-consumed scalar fields and arrays are copied.
+        // The partial routine calls vtable slot 8 for the frame getter.
+        // All other virtual methods deliberately remain unavailable.
+        struct alignas(16) SplineView { std::array<unsigned char,0xb0> bytes{}; };
+        std::array<std::uintptr_t,9> sampleVT{};
+        sampleVT[8]=frameCount;
+        auto prepare=[&](SplineView& view,const ale::PackRelocated& pack) {
+            if(!pack.linked||pack.animation!=privateData.animation||
+                pack.bytes.size()<pack.animation+0xb0)return false;
+            const auto* src=pack.bytes.data()+pack.animation;
+            std::memcpy(view.bytes.data()+0x10,src+0x10,0x10);
+            std::memcpy(view.bytes.data()+0x38,src+0x38,0x1c);
+            const auto vt=reinterpret_cast<std::uintptr_t>(sampleVT.data());
+            std::memcpy(view.bytes.data(),&vt,8);
+            for(unsigned off:std::array<unsigned,3>{0x58,0x68,0x98}) {
+                const auto edge=pack.edges.find(pack.animation+off);
+                if(edge==pack.edges.end())return false;
+                const auto count=ale::PackU32(src+off+8);
+                const auto stride=off==0x98?1u:4u;
+                if(!count||!privateRange(edge->second,std::size_t(count)*stride))return false;
+                const auto ptr=reinterpret_cast<std::uintptr_t>(pack.bytes.data()+edge->second);
+                // Native decoder reads SIMD-aligned block data. Reject
+                // unexpected alignment rather than assuming vector layout.
+                if(ptr%(off==0x98?16:4))return false;
+                std::memcpy(view.bytes.data()+off,&ptr,8);
+                std::memcpy(view.bytes.data()+off+8,&count,4);
+                const std::uint32_t capacity=count|0x80000000u;
+                std::memcpy(view.bytes.data()+off+12,&capacity,4);
+            }
+            return true;
+        };
+        SplineView viewA{},viewB{};
+        const bool prepared=prepare(viewA,privateData)&&prepare(viewB,moved);
+        Log("HKX independent stage 36: "+std::string(prepared?"PASS":"SKIP")+
+            " bounded sampler ABI views; no Havok object finishing");
+        // Audit the omitted fields and finish records for the real object
+        // milestone. Do not invoke unknown constructor/destructor ABI.
+        for(const auto& object:parsed.objects)
+            Log("HKX finish inventory: "+object.name+" offset="+std::to_string(object.offset));
+        Log("HKX independent stage 37: SKIP full object finishing ABI not established; sampler-only experiment");
+        if(!prepared)return;
+        std::uintptr_t payloadA=0,payloadB=0;
+        std::memcpy(&payloadA,viewA.bytes.data()+0x98,8);
+        std::memcpy(&payloadB,viewB.bytes.data()+0x98,8);
+        const bool isolated=payloadA!=payloadB && payloadA && payloadB &&
+            payloadA>=reinterpret_cast<std::uintptr_t>(privateData.bytes.data()) &&
+            payloadB>=reinterpret_cast<std::uintptr_t>(moved.bytes.data());
+        Log("HKX independent stage 38: "+std::string(isolated?"PASS":"SKIP")+
+            " distinct private decoder payloads");
+        if(!isolated)return;
+        // The partial routine ABI is confirmed by the full wrapper:
+        // this, time, transformCount, transformOut, floatCount, floatOut, cache.
+        // Direct call avoids dispatching an uninitialized full Havok object.
+        using PartialFn=void(*)(const void*,float,std::int32_t,RE::hkQsTransform*,
+            std::int32_t,float*,void*);
+        const auto partial=reinterpret_cast<PartialFn>(partialSampler);
+        const auto beforeA=viewA.bytes,beforeB=viewB.bytes;
+        auto equalPose=[&](const auto& lhs,const auto& lf,const auto& rhs,const auto& rf) {
+            if(!intact(lhs,lf)||!intact(rhs,rf))return false;
+            for(std::size_t i=1;i<=tracks;++i) {
+                std::array<float,12> a{},b{};
+                std::memcpy(a.data(),&lhs[i],48);std::memcpy(b.data(),&rhs[i],48);
+                for(unsigned lane=0;lane<12;++lane) {
+                    if(lane==3||lane==11)continue;
+                    if(!std::isfinite(a[lane])||!std::isfinite(b[lane])||
+                        std::abs(a[lane]-b[lane])>0.00001f)return false;
+                }
+            }
+            for(std::size_t i=4;i<4+floatTracks;++i)
+                if(!std::isfinite(lf[i])||!std::isfinite(rf[i])||
+                    std::abs(lf[i]-rf[i])>0.00001f)return false;
+            return true;
+        };
+        // Capture new native reference at every compared time. Use two
+        // separate private buffers in alternating calls, not concurrent
+        // worker threads. Stop at the first mismatch.
+        times.insert(times.begin(),t);
+        bool equivalent=true,alternating=true;
+        std::size_t comparisons=0;
+        for(float when:times) {
+            initPose(poseA);initFloat(floatA);
+            initPose(poseB);initFloat(floatB);
+            initPose(poseC);initFloat(floatC);
+            anim->SampleTracks(when,&poseA[1].value,floatA.data()+4,nullptr);
+            if(!intact(poseA,floatA)){equivalent=false;break;}
+            Log("HKX independent stage 39: BEGIN sampler-only view A time="+std::to_string(when));
+            partial(viewA.bytes.data(),when,static_cast<std::int32_t>(tracks),
+                &poseB[1].value,static_cast<std::int32_t>(floatTracks),floatB.data()+4,nullptr);
+            if(!equalPose(poseA,floatA,poseB,floatB)){equivalent=false;break;}
+            Log("HKX independent stage 41: BEGIN sampler-only view B time="+std::to_string(when));
+            partial(viewB.bytes.data(),when,static_cast<std::int32_t>(tracks),
+                &poseC[1].value,static_cast<std::int32_t>(floatTracks),floatC.data()+4,nullptr);
+            if(!equalPose(poseA,floatA,poseC,floatC)){alternating=false;break;}
+            ++comparisons;
+        }
+        const bool all=equivalent&&alternating&&comparisons==times.size();
+        Log("HKX independent stage 39: "+std::string(comparisons?"PASS":"INCONCLUSIVE")+
+            " sampler-only ABI execution; not native object construction");
+        Log("HKX independent stage 40: "+std::string(all?"PASS":"INCONCLUSIVE")+
+            " native/private pose comparisons="+std::to_string(comparisons)+"/"+std::to_string(times.size()));
+        Log("HKX independent stage 41: "+std::string(all?"PASS":"INCONCLUSIVE")+
+            " alternating distinct private inputs; no concurrent thread claim");
+        const bool unchanged=viewA.bytes==beforeA&&viewB.bytes==beforeB;
+        // Explicitly invalidate B before releasing its private backing.
+        // A is still independently owned. No engine destructor is called.
+        viewB.bytes.fill(0);
+        moved=ale::PackRelocated{};
+        bool cleanup=unchanged&&all;
+        if(cleanup) {
+            initPose(poseA);initFloat(floatA);initPose(poseB);initFloat(floatB);
+            anim->SampleTracks(t,&poseA[1].value,floatA.data()+4,nullptr);
+            Log("HKX independent stage 42: BEGIN surviving view A after B release");
+            partial(viewA.bytes.data(),t,static_cast<std::int32_t>(tracks),
+                &poseB[1].value,static_cast<std::int32_t>(floatTracks),floatB.data()+4,nullptr);
+            cleanup=equalPose(poseA,floatA,poseB,floatB)&&viewA.bytes==beforeA;
+        }
+        viewA.bytes.fill(0);
+        Log("HKX independent stage 42: "+std::string(cleanup?"PASS":"INCONCLUSIVE")+
+            " private storage cleanup and surviving decoder; no native object lifetime proof");
+        Log("HKX sampling stage 26: "+std::string(all&&cleanup?"PASS":"INCONCLUSIVE")+
+            " independent compressed payload sampling via restricted ABI view; not playable Havok object");
 
 
 
