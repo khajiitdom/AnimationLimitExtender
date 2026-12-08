@@ -60,7 +60,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.7.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -167,6 +167,8 @@ namespace {
 
     // Read only bounded instruction windows from known animation functions.
     // No executable writes, trampolines, or calls to these target functions.
+    template <class T>
+    bool ReadValue(std::uintptr_t address, T& out) noexcept;
     std::array<std::uintptr_t,6> initialLoaderSlots{};
     void SnapshotLoaderEntry(std::uintptr_t address,const std::string& label) {
         const auto base=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
