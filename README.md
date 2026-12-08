@@ -139,3 +139,6 @@ Crash fix: remove all direct native sampling and frame-count calls introduced in
 
 ## v0.7.9
 Stages 27–29: verify full/partial sampler executable entries and capture their machine code; compare native and private compressed payload and offset arrays byte-for-byte with bounded reads; inspect private block and float-block offset ranges, frame/block counts and mask bounds. Layout and block assumptions require runtime confirmation. No native sampling calls, no pose decoding, no finishing, no new slots or trampoline. Stage 25/26 still skipped. Build/runtime pending.
+
+## v0.8.0
+Stages 30–31: guarded native full-track baseline. Verify 1.6.1170 full wrapper bytes, partial body FNV-1a fingerprint, frame-count getter, native/private payload, timing, block/float bounds, and resident identity. Sample the existing native object at 25% twice and 75% once, checking finite outputs, repeatability and guard bytes. The verified partial body does not consume its incoming cache argument; null cache is used only on this gated route. No individual-track calls, private object calls, new hooks or slots. Native call still carries residual risk; guard bytes detect but do not prevent arbitrary writes. Independent sampling and capacity increase remain unimplemented. Build/runtime pending.

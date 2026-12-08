@@ -61,7 +61,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.7.9 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1519,8 +1519,138 @@ namespace {
             " maxFrames="+std::to_string(maxFrames)+" maskBytes="+std::to_string(mask)+
             " compressedBytes="+std::to_string(dataSize)+
             "; block bounds only, no pose decoding");
-        Log("HKX native sampling baseline: SKIP direct sampling removed after null offset-array crash");
-        Log("HKX sampling stage 26: SKIP no verified independent sampler; read-only diagnostics");
+        // Full-track entry is a wrapper around slot 4. The observed
+        // 1.6.1170 partial implementation takes full counts, uses block
+        // offsets +0x58/+0x68 and payload +0x98; it does not access
+        // individual arrays +0x78/+0x88 or its incoming cache argument.
+        // Verify the entire observed partial body (including RET).
+        constexpr std::array<unsigned char,43> fullExpected{
+            0x48,0x83,0xec,0x48,0x48,0x8b,0x44,0x24,0x70,0x48,0x8b,0x11,0x48,0x89,0x44,0x24,
+            0x30,0x8b,0x41,0x1c,0x4c,0x89,0x4c,0x24,0x28,0x4d,0x8b,0xc8,0x44,0x8b,0x41,0x18,
+            0x89,0x44,0x24,0x20,0xff,0x52,0x20,0x48,0x83,0xc4,0x48
+        };
+        std::array<unsigned char,43> fullBytes{};
+        std::array<unsigned char,0x308> partialBytes{};
+        std::array<unsigned char,4> frameBytes{};
+        std::uint32_t hash=2166136261u;
+        const auto base=reinterpret_cast<std::uintptr_t>(exe);
+        const bool codeOK=fullVerified &&
+            fullSampler==base+0xc32280 && partialSampler==base+0xc322c0 &&
+            frameCount==base+0xc32a60 &&
+            ReadValue(fullSampler,fullBytes) && fullBytes==fullExpected &&
+            ReadValue(partialSampler,partialBytes) &&
+            ReadValue(frameCount,frameBytes) &&
+            frameBytes==std::array<unsigned char,4>{0x8b,0x41,0x38,0xc3};
+        for(auto byte:partialBytes) hash=(hash^byte)*16777619u;
+        bool timingOK=frames>=2 && frames<=1000000 && blocks>0 &&
+            maxFrames>=2 && maxFrames<=256 &&
+            std::uint64_t(blocks)==(std::uint64_t(frames)-1+maxFrames-2)/(maxFrames-1) &&
+            duration>0 && std::isfinite(duration);
+        // Verify all scalar fields consumed by the partial sampler,
+        // including block timing and frame duration. Compare their bits.
+        for(unsigned off=0x38;off<=0x54;off+=4) {
+            std::uint32_t n=0;
+            if(!ReadValue(current.animation+off,n)||n!=ale::PackU32(pa+off)) timingOK=false;
+        }
+        for(unsigned off:std::array<unsigned,4>{0x48,0x4c,0x50,0x54}) {
+            float v=0;
+            std::memcpy(&v,pa+off,4);
+            if(!std::isfinite(v)||(off!=0x48 && v<=0)) timingOK=false;
+        }
+        // Native float offsets are relative to the start of the complete
+        // payload (not the current block). Verify actual mask/float ranges.
+        bool floatBounds=valid;
+        if(valid) {
+            const auto* bo=privateData.bytes.data()+blockEdge->second;
+            const auto* fo=privateData.bytes.data()+floatEdge->second;
+            for(std::uint32_t i=0;i<blocks;++i) {
+                const auto begin=ale::PackU32(bo+4*i);
+                const auto end=i+1<blocks?ale::PackU32(bo+4*(i+1)):dataSize;
+                const auto fp=ale::PackU32(fo+4*i);
+                if(std::uint64_t(begin)+mask>end ||
+                    std::uint64_t(tracks)*4+floatTracks>mask ||
+                    fp>dataSize || (floatTracks && (fp<begin+mask || fp>=end)))
+                    floatBounds=false;
+            }
+        }
+        const bool eligible=codeOK && hash==0x80b6a004u && arraysMatch && valid &&
+            timingOK && floatBounds && type==5 && tracks>0 && tracks<=4096 && floatTracks<=4096;
+        Log("HKX full-track stage 30: "+std::string(eligible?"PASS":"SKIP")+
+            " code="+std::to_string(codeOK)+" partialHash="+std::to_string(hash)+
+            " timing="+std::to_string(timingOK)+" floatBounds="+std::to_string(floatBounds)+
+            " arrays="+std::to_string(arraysMatch)+"; exact-build native probe gate");
+        if(!eligible) return;
+        ale::BindingObservation checked{};
+        LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&checked);
+        if(checked.state!=ale::Residency::resident || checked.set!=current.set ||
+            checked.wrapper!=current.wrapper || checked.binding!=current.binding ||
+            checked.animation!=current.animation) {
+            Log("HKX full-track stage 31: SKIP native identity changed"); return;
+        }
+        // Native object only. No fabricated vtables, private objects,
+        // graph changes, or individual-track sampling. Guard regions are
+        // checked after calls; they cannot prevent all native faults.
+        static_assert(sizeof(RE::hkQsTransform)==0x30);
+        struct alignas(16) PoseSlot { RE::hkQsTransform value; };
+        static_assert(sizeof(PoseSlot)==0x30);
+        std::vector<PoseSlot> poseA(tracks+2),poseB(tracks+2),poseC(tracks+2);
+        std::vector<float> floatA(floatTracks+8),floatB(floatTracks+8),floatC(floatTracks+8);
+        constexpr unsigned char guard=0xa5;
+        auto initPose=[&](auto& v) {
+            std::memset(&v.front(),guard,sizeof(PoseSlot));
+            std::memset(&v.back(),guard,sizeof(PoseSlot));
+            for(std::size_t i=1;i+1<v.size();++i)
+                std::memset(&v[i],0xff,sizeof(PoseSlot));
+        };
+        auto initFloat=[&](auto& v) {std::memset(v.data(),guard,v.size()*sizeof(float));
+            for(std::size_t i=4;i+4<v.size();++i) v[i]=std::numeric_limits<float>::quiet_NaN();};
+        initPose(poseA);initPose(poseB);initPose(poseC);
+        initFloat(floatA);initFloat(floatB);initFloat(floatC);
+        if(reinterpret_cast<std::uintptr_t>(&poseA[1])%16 ||
+            reinterpret_cast<std::uintptr_t>(&poseB[1])%16 ||
+            reinterpret_cast<std::uintptr_t>(&poseC[1])%16) {
+            Log("HKX full-track stage 31: SKIP output alignment");return;
+        }
+        auto guardOK=[&](const void* address,std::size_t size) {
+            const auto* begin=static_cast<const unsigned char*>(address);
+            return std::all_of(begin,begin+size,[&](unsigned char b){return b==guard;});
+        };
+        auto intact=[&](const auto& p,const auto& f) {
+            return guardOK(&p.front(),sizeof(PoseSlot)) &&
+                guardOK(&p.back(),sizeof(PoseSlot)) &&
+                guardOK(f.data(),4*sizeof(float)) &&
+                guardOK(f.data()+f.size()-4,4*sizeof(float));
+        };
+        const auto* anim=reinterpret_cast<const RE::hkaAnimation*>(current.animation);
+        const float t=duration*0.25f;
+        Log("HKX full-track stage 31: BEGIN native full sampling time="+std::to_string(t));
+        anim->SampleTracks(t,&poseA[1].value,floatA.data()+4,nullptr);
+        if(!intact(poseA,floatA)){Log("HKX full-track stage 31: FAIL output guard");return;}
+        anim->SampleTracks(t,&poseB[1].value,floatB.data()+4,nullptr);
+        if(!intact(poseB,floatB)){Log("HKX full-track stage 31: FAIL repeat guard");return;}
+        anim->SampleTracks(duration*0.75f,&poseC[1].value,floatC.data()+4,nullptr);
+        if(!intact(poseC,floatC)){Log("HKX full-track stage 31: FAIL later guard");return;}
+        bool finite=true,repeat=true; float maxDelta=0;
+        for(std::size_t i=1;i<=tracks;++i) {
+            std::array<float,12> x{},y{},z{};
+            std::memcpy(x.data(),&poseA[i],48);std::memcpy(y.data(),&poseB[i],48);
+            std::memcpy(z.data(),&poseC[i],48);
+            for(unsigned lane=0;lane<12;++lane) {
+                if(lane==3||lane==11) continue;
+                finite=finite&&std::isfinite(x[lane])&&std::isfinite(y[lane])&&std::isfinite(z[lane]);
+                repeat=repeat&&std::abs(x[lane]-y[lane])<0.00001f;
+                maxDelta=std::max(maxDelta,std::abs(x[lane]-z[lane]));
+            }
+        }
+        for(std::size_t i=4;i<4+floatTracks;++i) {
+            finite=finite&&std::isfinite(floatA[i])&&std::isfinite(floatB[i])&&std::isfinite(floatC[i]);
+            repeat=repeat&&std::abs(floatA[i]-floatB[i])<0.00001f;
+        }
+        Log("HKX full-track stage 31: "+std::string(finite&&repeat?"PASS":"INCONCLUSIVE")+
+            " native transforms="+std::to_string(tracks)+" floats="+std::to_string(floatTracks)+
+            " finite="+std::to_string(finite)+" repeat="+std::to_string(repeat)+
+            " guards=1 maxDelta="+std::to_string(maxDelta));
+        Log("HKX sampling stage 26: SKIP independent object unavailable; native full-track baseline only");
 
 
 
