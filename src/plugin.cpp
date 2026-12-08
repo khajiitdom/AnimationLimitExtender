@@ -23,6 +23,7 @@
 #include "ExtendedIndex.h"
 #include "ClipSidecar.h"
 #include "PackfileView.h"
+#include "SplineValidation.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -61,7 +62,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.0 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.1 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1546,19 +1547,29 @@ namespace {
             maxFrames>=2 && maxFrames<=256 &&
             std::uint64_t(blocks)==(std::uint64_t(frames)-1+maxFrames-2)/(maxFrames-1) &&
             duration>0 && std::isfinite(duration);
-        // Verify all scalar fields consumed by the partial sampler,
-        // including block timing and frame duration. Compare their bits.
-        for(unsigned off=0x38;off<=0x54;off+=4) {
+        // Compare only fields actually consumed by this verified sampler.
+        // 0x54 is padding in the observed x64 header, not a duration.
+        // Native and serialized padding need not match.
+        for(unsigned off=0x38;off<=0x50;off+=4) {
             std::uint32_t n=0;
-            if(!ReadValue(current.animation+off,n)||n!=ale::PackU32(pa+off)) timingOK=false;
+            const bool read=ReadValue(current.animation+off,n);
+            const auto raw=ale::PackU32(pa+off);
+            if(!read||n!=raw) timingOK=false;
+            std::ostringstream msg;
+            msg<<"HKX timing +0x"<<std::hex<<off<<" native=0x"<<n<<" private=0x"<<raw<<std::dec;
+            if(off>=0x48) {
+                float v=0;std::memcpy(&v,&raw,4);msg<<" float="<<v;
+            }
+            Log(msg.str());
         }
-        for(unsigned off:std::array<unsigned,4>{0x48,0x4c,0x50,0x54}) {
-            float v=0;
-            std::memcpy(&v,pa+off,4);
-            if(!std::isfinite(v)||(off!=0x48 && v<=0)) timingOK=false;
-        }
-        // Native float offsets are relative to the start of the complete
-        // payload (not the current block). Verify actual mask/float ranges.
+        float blockDuration=0,blockInverse=0,frameDuration=0;
+        std::memcpy(&blockDuration,pa+0x48,4);
+        std::memcpy(&blockInverse,pa+0x4c,4);
+        std::memcpy(&frameDuration,pa+0x50,4);
+        timingOK=timingOK && ale::SplineTimingValid(frames,blocks,maxFrames,duration,
+            blockDuration,blockInverse,frameDuration);
+        // C322C0+230..245 adds both offsets to payload base:
+        // data + blockOffsets[i] + floatBlockOffsets[i].
         bool floatBounds=valid;
         if(valid) {
             const auto* bo=privateData.bytes.data()+blockEdge->second;
@@ -1567,12 +1578,37 @@ namespace {
                 const auto begin=ale::PackU32(bo+4*i);
                 const auto end=i+1<blocks?ale::PackU32(bo+4*(i+1)):dataSize;
                 const auto fp=ale::PackU32(fo+4*i);
-                if(std::uint64_t(begin)+mask>end ||
-                    std::uint64_t(tracks)*4+floatTracks>mask ||
-                    fp>dataSize || (floatTracks && (fp<begin+mask || fp>=end)))
-                    floatBounds=false;
+                const bool ok=ale::SplineBlockValid(begin,end,dataSize,mask,tracks,floatTracks,fp);
+                floatBounds=floatBounds&&ok;
+                Log("HKX block "+std::to_string(i)+" start="+std::to_string(begin)+
+                    " end="+std::to_string(end)+" floatRelative="+std::to_string(fp)+
+                    " floatAbsolute="+std::to_string(std::uint64_t(begin)+fp)+" valid="+std::to_string(ok));
             }
         }
+        // Run independent storage tests even when native sampler is gated.
+        // A second relocation must have the same data and edges but its own
+        // addresses; release/recreate must not rely on the native lease.
+        auto secondPrivate=ale::RelocatePack(data,parsed);
+        bool distinct=secondPrivate.linked && secondPrivate.edges==privateData.edges &&
+            secondPrivate.bytes.data()!=privateData.bytes.data() &&
+            secondPrivate.binding==privateData.binding && secondPrivate.animation==privateData.animation;
+        if(distinct) for(const auto& [from,to]:secondPrivate.edges) {
+            std::uintptr_t ptr=0;std::memcpy(&ptr,secondPrivate.bytes.data()+from,8);
+            if(ptr!=reinterpret_cast<std::uintptr_t>(secondPrivate.bytes.data()+to)) {distinct=false;break;}
+        }
+        Log("HKX independent stage 32: "+std::string(distinct?"PASS":"INCONCLUSIVE")+
+            " two independently owned relocated buffers; not active Havok objects");
+        // Retain a second private allocation through this probe and test
+        // move ownership without relocating any pointed-to bytes.
+        const auto address=secondPrivate.bytes.data();
+        auto moved=std::move(secondPrivate);
+        bool movedOK=distinct && moved.bytes.data()==address;
+        if(movedOK) for(const auto& [from,to]:moved.edges) {
+            std::uintptr_t ptr=0;std::memcpy(&ptr,moved.bytes.data()+from,8);
+            if(ptr!=reinterpret_cast<std::uintptr_t>(moved.bytes.data()+to)) {movedOK=false;break;}
+        }
+        Log("HKX independent stage 33: "+std::string(movedOK?"PASS":"INCONCLUSIVE")+
+            " private storage move preserves pointer graph; no native refcount claim");
         const bool eligible=codeOK && hash==0x80b6a004u && arraysMatch && valid &&
             timingOK && floatBounds && type==5 && tracks>0 && tracks<=4096 && floatTracks<=4096;
         Log("HKX full-track stage 30: "+std::string(eligible?"PASS":"SKIP")+
@@ -1650,6 +1686,52 @@ namespace {
             " native transforms="+std::to_string(tracks)+" floats="+std::to_string(floatTracks)+
             " finite="+std::to_string(finite)+" repeat="+std::to_string(repeat)+
             " guards=1 maxDelta="+std::to_string(maxDelta));
+        if(!finite||!repeat) return;
+        // Reuse the same output allocations at more interior sample times,
+        // including both sides of each actual block boundary. Limit the
+        // additional calls to twelve, regardless of animation length.
+        std::vector<float> times{duration*0.01f,duration*0.5f,duration*0.99f};
+        for(std::uint32_t i=1;i<blocks && times.size()+2<=12;++i) {
+            const float boundary=float(i)*float(maxFrames-1)*frameDuration;
+            const float eps=frameDuration*0.25f;
+            if(boundary-eps>0 && boundary+eps<duration) {
+                times.push_back(boundary-eps);times.push_back(boundary+eps);
+            }
+        }
+        bool gridOK=true,rotOK=true;
+        float maxQuatError=0;
+        std::size_t sampled=0;
+        const auto checkPose=[&](const auto& pose,const auto& floats) {
+            if(!intact(pose,floats))return false;
+            bool good=true;
+            for(std::size_t i=1;i<=tracks;++i) {
+                std::array<float,12> v{};std::memcpy(v.data(),&pose[i],48);
+                for(unsigned lane=0;lane<12;++lane)
+                    if(lane!=3 && lane!=11 && !std::isfinite(v[lane]))good=false;
+                const float norm=v[4]*v[4]+v[5]*v[5]+v[6]*v[6]+v[7]*v[7];
+                if(!std::isfinite(norm))rotOK=false;
+                else {
+                    maxQuatError=std::max(maxQuatError,std::abs(norm-1.0f));
+                    if(std::abs(norm-1.0f)>0.05f)rotOK=false;
+                }
+            }
+            for(std::size_t i=4;i<4+floatTracks;++i)
+                if(!std::isfinite(floats[i]))good=false;
+            return good;
+        };
+        gridOK=checkPose(poseA,floatA)&&checkPose(poseB,floatB)&&checkPose(poseC,floatC);
+        for(float when:times) {
+            if(!gridOK)break;
+            initPose(poseC);initFloat(floatC);
+            Log("HKX native sample grid: BEGIN time="+std::to_string(when));
+            anim->SampleTracks(when,&poseC[1].value,floatC.data()+4,nullptr);
+            gridOK=checkPose(poseC,floatC);++sampled;
+        }
+        Log("HKX full-track stage 34: "+std::string(gridOK?"PASS":"INCONCLUSIVE")+
+            " additional samples="+std::to_string(sampled)+"/"+std::to_string(times.size()));
+        Log("HKX full-track stage 35: "+std::string(gridOK&&rotOK?"PASS":"INCONCLUSIVE")+
+            " quaternion norm squared max error="+std::to_string(maxQuatError)+
+            "; numerical plausibility only");
         Log("HKX sampling stage 26: SKIP independent object unavailable; native full-track baseline only");
 
 
