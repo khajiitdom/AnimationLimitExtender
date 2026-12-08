@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1382,6 +1382,8 @@ namespace {
         a.reset();b.reset();
         Log("HKX binding stage 58: "+std::string(bindingLifetime&&weakA.expired()&&weakB.expired()?"PASS":"INCONCLUSIVE")+
             " registry retirement and private binding ownership cleanup; no native destructor");
+        Log("HKX binding stage 66: "+std::string(bindingLifetime&&weakA.expired()&&weakB.expired()?"PASS":"INCONCLUSIVE")+
+            " combined private registry lifetime; no native control ownership established");
         Log("HKX independent stage 50: "+std::string(survives&&retired?"PASS":"INCONCLUSIVE")+
             " erase, retained handle, generation retirement and cleanup; no native slots");
     }
@@ -1728,7 +1730,12 @@ namespace {
         Log("HKX independent stage 33: "+std::string(movedOK?"PASS":"INCONCLUSIVE")+
             " private storage move preserves pointer graph; no native refcount claim");
         const bool eligible=codeOK && hash==0x80b6a004u && arraysMatch && valid &&
-            timingOK && floatBounds && type==5 && tracks>0 && tracks<=4096 && floatTracks<=4096;
+            timingOK && floatBounds && (type==3 || type==5) && tracks>0 && tracks<=4096 && floatTracks<=4096;
+        // Type 3 and 5 both observed with the exact same native spline
+        // vtable, verified sampler body, and matching serialized layout.
+        Log("HKX binding stage 59: "+std::string(eligible?"PASS":"SKIP")+
+            " type="+std::to_string(type)+" tracks="+std::to_string(tracks)+
+            " floats="+std::to_string(floatTracks)+" exact spline ABI gate");
         Log("HKX full-track stage 30: "+std::string(eligible?"PASS":"SKIP")+
             " code="+std::to_string(codeOK)+" partialHash="+std::to_string(hash)+
             " timing="+std::to_string(timingOK)+" floatBounds="+std::to_string(floatBounds)+
@@ -2077,6 +2084,29 @@ namespace {
         retained->bindingReady=maps;
         Log("HKX binding stage 53: "+std::string(maps?"PASS":"INCONCLUSIVE")+
             " private wrapper/binding view and native-equivalent track maps; not engine objects");
+        // Verify skeleton name and full mapping metadata without borrowing
+        // native pointers. hkStringPtr low bit denotes managed storage.
+        std::uintptr_t nativeSkeleton=0;
+        std::memcpy(&nativeSkeleton,bindingHeader.data()+0x10,8);
+        std::string nativeName,privateName;
+        const auto skeletonEdge=retained->pack.edges.find(retained->pack.binding+0x10);
+        bool skeletonOK=false;
+        if(nativeSkeleton && skeletonEdge!=retained->pack.edges.end()) {
+            const auto off=skeletonEdge->second;
+            if(privateRange(off,1)) {
+                for(std::size_t j=0;j<256&&privateRange(off+j,1);++j) {
+                    const auto c=retained->pack.bytes[off+j];
+                    if(!c) {
+                        skeletonOK=ReadSmallString(nativeSkeleton&~std::uintptr_t{1},nativeName)&&
+                            nativeName==privateName;
+                        break;
+                    }
+                    privateName.push_back(static_cast<char>(c));
+                }
+            }
+        } else skeletonOK=!nativeSkeleton&&skeletonEdge==retained->pack.edges.end();
+        Log("HKX binding stage 61: "+std::string(maps&&skeletonOK?"PASS":"INCONCLUSIVE")+
+            " skeleton="+privateName+" native="+nativeName+" track maps and blend checked");
         if(!maps)return;
         // Registry lookup supplies an owning handle. A raw wrapper pointer
         // is never returned to the live engine.
@@ -2117,6 +2147,50 @@ namespace {
         auto wrong=identity;++wrong.scope;
         const bool fallback=associated&&!association.resolve(wrong,source)&&
             !association.resolve(identity,static_cast<std::uint16_t>(source+1));
+        // Read-only native consumer discovery. The activation body loads
+        // wrapper+0x10 and then calls one of two animation-control paths.
+        // Decode only known instruction boundaries, never invoke candidates.
+        static bool consumerCaptured=false;
+        if(!consumerCaptured) {
+            consumerCaptured=true;
+            const REL::Relocation<std::uintptr_t> activate{REL::ID(59252)};
+            const auto exe=::GetModuleHandleW(nullptr);
+            auto follow=[&](std::size_t off,const std::array<unsigned char,5>& expected,const char* label){
+                std::array<unsigned char,5> bytes{};
+                const auto site=activate.address()+off;
+                if(!ReadValue(site,bytes)||bytes!=expected)return false;
+                std::int32_t displacement=0;std::memcpy(&displacement,bytes.data()+1,4);
+                const auto target=static_cast<std::uintptr_t>(static_cast<std::intptr_t>(site+5)+displacement);
+                if(!ExecutableInModule(target,exe))return false;
+                SnapshotLoaderEntry(target,label);return true;
+            };
+            std::array<unsigned char,9> consumer{};
+            const bool consumerOK=ReadValue(activate.address()+0x180,consumer)&&
+                consumer==std::array<unsigned char,9>{0x74,0x09,0x49,0x8b,0x7d,0x10,0xeb,0x05,0x45};
+            Log("HKX binding stage 62: "+std::string(consumerOK?"PASS":"INCONCLUSIVE")+
+                " native activation consumes wrapper binding pointer");
+            const bool rebind=follow(0x19b,{0xe8,0xff,0x31,0x11,0x00},"animation control existing binding candidate");
+            const bool construct=follow(0x1e0,{0xe8,0xcb,0xb8,0x10,0x00},"animation control constructor candidate");
+            Log("HKX binding stage 63: "+std::string(rebind&&construct?"PASS":"INCONCLUSIVE")+
+                " control call targets captured; invocation ABI not established");
+            std::uintptr_t wrapperVT=0;
+            std::memcpy(&wrapperVT,wrapperHeader.data(),8);
+            unsigned found=0;
+            for(unsigned slot=0;slot<3;++slot) {
+                std::uintptr_t fn=0;
+                if(ReadValue(wrapperVT+slot*8,fn)&&ExecutableInModule(fn,exe)){
+                    SnapshotLoaderEntry(fn,"native wrapper virtual candidate "+std::to_string(slot));++found;
+                }
+            }
+            const REL::Relocation<std::uintptr_t> addRef{REL::ID(57010)},removeRef{REL::ID(57011)};
+            const bool refs=ExecutableInModule(addRef.address(),exe)&&ExecutableInModule(removeRef.address(),exe);
+            if(refs){SnapshotLoaderEntry(addRef.address(),"Havok AddReference candidate");
+                SnapshotLoaderEntry(removeRef.address(),"Havok RemoveReference candidate");}
+            Log("HKX binding stage 64: "+std::string(found&&refs?"PASS":"INCONCLUSIVE")+
+                " ownership code captured; no refcount calls");
+        }
+        Log("HKX binding stage 65: SKIP engine consumption requires finished animation/binding, verified control ABI and lifetime; private chain="+
+            std::to_string(chain)+" skeleton="+std::to_string(skeletonOK)+" lookup="+std::to_string(lookup));
         association.retire();
         Log("HKX binding stage 57: "+std::string(fallback&&lookup&&!association.resolve(identity,source)?"PASS":"INCONCLUSIVE")+
             " wrong identity/index and retired scope rejected; private reader fallback verified");
@@ -2177,6 +2251,35 @@ namespace {
             catch (...) {Log("HKX independent stage 44: INCONCLUSIVE exception");}
         }
     }
+    // Bounded preflight of actual file bytes before any native Queue.
+    // This filters unsupported candidates, not a guarantee of sampling.
+    bool PreflightIndependentCandidate(std::string name) {
+        std::replace(name.begin(),name.end(),'/',static_cast<char>(92));
+        auto lower=name;
+        std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        if(lower.starts_with("data\\meshes\\"))name.erase(0,5);
+        else if(!lower.starts_with("meshes\\"))name="meshes\\actors\\character\\"+name;
+        const fs::path path(name);
+        if(path.is_absolute()||path.has_root_name()||
+            std::any_of(path.begin(),path.end(),[](const auto& p){return p=="..";}))return false;
+        std::array<unsigned char,64> header{};
+        RE::BSResourceNiBinaryStream stream(name.c_str());
+        if(!stream.good()||!stream.read(header.data(),64))return false;
+        const auto n=ale::PackU32(header.data()+20);
+        if(!n||n>32)return false;
+        std::vector<unsigned char> bytes(64+48ULL*n);
+        std::copy(header.begin(),header.end(),bytes.begin());
+        if(!stream.read(bytes.data()+64,static_cast<std::uint32_t>(bytes.size()-64)))return false;
+        const auto layout=ale::InspectPack(bytes,false);
+        if(!layout.tables||layout.extent>4*1024*1024)return false;
+        const auto prefix=bytes.size();bytes.resize(layout.extent);
+        if(bytes.size()>prefix&&!stream.read(bytes.data()+prefix,static_cast<std::uint32_t>(bytes.size()-prefix)))return false;
+        const auto parsed=ale::InspectPack(bytes,true);
+        if(!parsed.fixups)return false;
+        const auto pack=ale::RelocatePack(bytes,parsed);
+        return pack.linked&&(pack.type==3||pack.type==5)&&pack.tracks>0&&
+            pack.tracks<=4096&&pack.floatTracks<=4096;
+    }
     void TryProbeLoad(bool usePandora) {
         if (!nativeEnabled) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
@@ -2208,6 +2311,7 @@ namespace {
             ale::BindingObservation observation{};
             const auto character=reinterpret_cast<std::uintptr_t>(&graph->characterInstance);
             const auto choose=[&](int begin,int end,bool original) {
+                unsigned preflightAttempts=0;
                 int fallback=-1;
                 std::string fallbackName;
                 ale::BindingObservation fallbackObservation{};
@@ -2228,6 +2332,14 @@ namespace {
                     LoaderBindingSnapshot(character,static_cast<std::uint16_t>(i),&candidate);
                     if (!candidate.set || !candidate.wrapper ||
                         (candidate.state!=ale::Residency::absent && candidate.state!=ale::Residency::resident)) continue;
+                    if(preflightAttempts>=8)break;
+                    ++preflightAttempts;
+                    bool compatible=false;
+                    try {compatible=PreflightIndependentCandidate(current);}catch(...){}
+                    Log("HKX binding stage 60: "+std::string(compatible?"PASS":"SKIP")+
+                        " candidate="+std::to_string(i)+" attempt="+std::to_string(preflightAttempts)+
+                        " path="+current+"; file preflight only");
+                    if(!compatible)continue;
                     if (candidate.state==ale::Residency::absent) {
                         index=i; name=current; observation=candidate; return true;
                     }
