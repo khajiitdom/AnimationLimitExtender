@@ -56,7 +56,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.6.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.6.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -258,10 +258,47 @@ namespace {
         0x3b,0x4a,0x18,0x7d,0x17,0x48,0x8b,0x42,0x10,
         0x48,0x0f,0xb7,0xc9,0x4c,0x8b,0x2c,0xc8,0x4d,0x85,0xed,0x74,0x09
     };
-    struct alignas(8) ReaderTelemetry { volatile LONG hits; volatile LONG selected; };
+    struct alignas(8) ReaderTelemetry {
+        volatile LONG hits;
+        volatile LONG selected;
+        std::uintptr_t privateArray;
+        std::uint32_t nativeIndex;
+        std::uint32_t extendedID;
+        std::uintptr_t extendedWrapper;
+    };
+    static_assert(offsetof(ReaderTelemetry,privateArray)==8);
+    static_assert(offsetof(ReaderTelemetry,nativeIndex)==16);
+    static_assert(offsetof(ReaderTelemetry,extendedID)==20);
+    static_assert(offsetof(ReaderTelemetry,extendedWrapper)==24);
     ReaderTelemetry* readerTelemetry=nullptr;
     std::uintptr_t readerStub=0;
     bool readerInstalled=false;
+    // The exact same lookup core is used in the native detour and private
+    // executable test. The live descriptor is permanently zero: no engine
+    // array can match its privateArray. No live pointer is published.
+    constexpr std::size_t kReaderDataOffset=80;
+    std::array<unsigned char,112> BuildReaderCode(std::uintptr_t resume) {
+        std::array<unsigned char,112> code{};
+        const unsigned char core[]{
+            0x4c,0x8b,0x2c,0xc8,                 // mov r13,[rax+rcx*8]
+            0x48,0x3b,0x05,0x4d,0,0,0,          // cmp rax,[rip+77] -> +88
+            0x75,0x1d,                           // jne +42
+            0x3b,0x0d,0x4d,0,0,0,               // cmp ecx,[rip+77] -> +96
+            0x75,0x15,                           // jne +42
+            0x81,0x3d,0x45,0,0,0,0,0,1,0,       // cmp dword [rip+69],65536 -> +100
+            0x75,0x09,                           // jne +42
+            0x4c,0x8b,0x2d,0x40,0,0,0,          // mov r13,[rip+64] -> +104
+            0x90,0x90,                           // padding
+            0x89,0x0d,0x24,0,0,0,               // selected +84
+            0xf0,0xff,0x05,0x19,0,0,0,          // hits +80
+            0x4d,0x85,0xed,                      // test r13,r13
+            0xff,0x25,0,0,0,0                    // jump through +64
+        };
+        static_assert(sizeof(core)==64);
+        std::copy(std::begin(core),std::end(core),code.begin());
+        std::memcpy(code.data()+64,&resume,8);
+        return code;
+    }
     std::array<unsigned char,34> ReaderPatchedBlock() {
         auto bytes=activationLookupOriginal;
         const REL::Relocation<std::uintptr_t> fn{REL::ID(59252)};
@@ -297,7 +334,7 @@ namespace {
             Log("Sidecar batch stage 1: SKIP full unsigned lookup block mismatch"); return;
         }
         auto& trampoline=SKSE::GetTrampoline();
-        constexpr std::size_t allocation=71;
+        constexpr std::size_t allocation=119;
         if (trampoline.free_size()<allocation) {
             Log("Sidecar batch stage 1: SKIP insufficient trampoline"); return;
         }
@@ -312,24 +349,9 @@ namespace {
         if (delta < -2147483647LL-1 || delta>2147483647LL) {
             Log("Sidecar batch stage 1: SKIP rel32 out of range"); return;
         }
-        // 0..3 native mov r13,[rax+rcx*8]
-        // 4..9 mov [rip+42],ecx -> selected +52
-        // 10..16 lock inc [rip+31] -> hits +48
-        // 17..19 test r13,r13 (restores original flags)
-        // 20..25 jmp [rip+0]; absolute resume address at +26
-        std::array<unsigned char,64> code{};
-        const unsigned char instructions[]{
-            0x4c,0x8b,0x2c,0xc8,
-            0x89,0x0d,0x2a,0,0,0,
-            0xf0,0xff,0x05,0x1f,0,0,0,
-            0x4d,0x85,0xed,
-            0xff,0x25,0,0,0,0
-        };
-        std::copy(std::begin(instructions),std::end(instructions),code.begin());
-        const auto resume=fn.address()+0x180;
-        std::memcpy(code.data()+26,&resume,8);
+        const auto code=BuildReaderCode(fn.address()+0x180);
         std::memcpy(memory,code.data(),code.size());
-        readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+48);
+        readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+kReaderDataOffset);
         if (!::FlushInstructionCache(::GetCurrentProcess(),memory,code.size())) {
             readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP stub flush failed"); return;
         }
@@ -696,6 +718,74 @@ namespace {
             "65537 and out-of-range 131072 checked; private RX code and private array only");
     }
 
+    // Run the shared native detour core using only a private two-slot array.
+    // The live detour remains unarmed; the private executable copy uses its
+    // own immutable descriptor. Test uses resident wrapper as numeric value.
+    // Windows ABI harness saves nonvolatile R13 and maps arguments to RAX/ECX.
+    bool ProbeSharedResolver(const ale::BindingObservation& low,
+        const ale::BindingObservation& high) {
+        if (!VerifyNativeReader() || !readerTelemetry ||
+            ::InterlockedCompareExchange(&readerTelemetry->hits,0,0)<=0) {
+            Log("Sidecar resolver batch: SKIP live detour not verified/executed"); return false;
+        }
+        using PolicyFn=BOOL (WINAPI *)(HANDLE,PROCESS_MITIGATION_POLICY,PVOID,SIZE_T);
+        const auto kernel=::GetModuleHandleW(L"kernel32.dll");
+        const auto getPolicy=kernel?reinterpret_cast<PolicyFn>(
+            ::GetProcAddress(kernel,"GetProcessMitigationPolicy")):nullptr;
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy{};
+        if (!getPolicy || !getPolicy(::GetCurrentProcess(),ProcessDynamicCodePolicy,&policy,sizeof(policy)) ||
+            policy.ProhibitDynamicCode) {
+            Log("Sidecar resolver batch: SKIP dynamic code policy"); return false;
+        }
+        // Use writable SKSE trampoline for live telemetry, but private
+        // experiment needs RW data while executing RX code. Two pages.
+        // Instead use a separate temporary RWX-free test with the telemetry
+        // stores replaced by NOPs: exact resolver core remains unchanged.
+        LookupSliceMemory memory;
+        memory.ptr=::VirtualAlloc(nullptr,256,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+        if (!memory.ptr) { Log("Sidecar resolver batch: SKIP allocation"); return false; }
+        auto* base=static_cast<unsigned char*>(memory.ptr);
+        const auto address=reinterpret_cast<std::uintptr_t>(base);
+        // entry +128: push r13; mov rax,rcx; mov ecx,edx; jmp rel32 to core.
+        // exit +144: mov rax,r13; pop r13; ret.
+        const unsigned char entry[]{0x41,0x55,0x48,0x89,0xc8,0x89,0xd1,0xe9,0x74,0xff,0xff,0xff};
+        const unsigned char exit[]{0x4c,0x89,0xe8,0x41,0x5d,0xc3};
+        std::array<std::uintptr_t,2> slots{low.wrapper,low.wrapper};
+        std::array<std::uintptr_t,2> other{low.wrapper,low.wrapper};
+        auto run=[&](std::uint32_t extendedID,std::uintptr_t expectedArray,
+            const std::uintptr_t* input,std::uint32_t index,std::uintptr_t expected) {
+            auto code=BuildReaderCode(address+144);
+            std::fill(code.begin()+42,code.begin()+55,0x90);
+            const std::uint32_t nativeIndex=1;
+            std::memcpy(code.data()+88,&expectedArray,8);
+            std::memcpy(code.data()+96,&nativeIndex,4);
+            std::memcpy(code.data()+100,&extendedID,4);
+            std::memcpy(code.data()+104,&high.wrapper,8);
+            std::memcpy(base,code.data(),code.size());
+            std::memcpy(base+128,entry,sizeof(entry));
+            std::memcpy(base+144,exit,sizeof(exit));
+            DWORD old=0;
+            if (!::VirtualProtect(base,256,PAGE_EXECUTE_READ,&old) ||
+                !::FlushInstructionCache(::GetCurrentProcess(),base,256)) return false;
+            using Fn=std::uintptr_t(*)(const std::uintptr_t*,std::uint32_t);
+            const auto value=reinterpret_cast<Fn>(base+128)(input,index);
+            DWORD ignored=0;
+            if (!::VirtualProtect(base,256,PAGE_READWRITE,&ignored)) return false;
+            return value==expected;
+        };
+        const auto key=reinterpret_cast<std::uintptr_t>(slots.data());
+        const bool resolved=run(65536,key,slots.data(),1,high.wrapper);
+        Log("Sidecar resolver stage 4: "+std::string(resolved?"PASS":"FAIL")+
+            " shared executable resolver ID=65536 -> observed resident wrapper; private array");
+        if (!resolved) return false;
+        const bool fallback=run(65536,key,other.data(),1,low.wrapper) &&
+            run(65536,key,slots.data(),0,low.wrapper) &&
+            run(65537,key,slots.data(),1,low.wrapper);
+        Log("Sidecar resolver stage 5: "+std::string(fallback?"PASS":"FAIL")+
+            " wrong array/index/extended ID returns native wrapper; private array");
+        return fallback;
+    }
+
     bool extendedShadowTestDone=false;
     void ProbeExtendedShadow(std::uintptr_t character, std::uint16_t source,
         const ale::BindingObservation& high) {
@@ -712,6 +802,7 @@ namespace {
         if (VerifyNativeReader() && readerTelemetry && ::InterlockedCompareExchange(&readerTelemetry->hits,0,0)>0) {
             Log("Sidecar batch stage 3: running isolated widened lookup");
             ProbeIsolatedLookup(low,high);
+            ProbeSharedResolver(low,high);
         } else Log("Sidecar batch stage 3: SKIP native reader not verified/executed");
         using Table=ale::ExtendedIndexTable;
         Table table(200000);
@@ -1427,7 +1518,7 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(128); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
