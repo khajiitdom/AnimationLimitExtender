@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1802,6 +1802,51 @@ namespace {
                 " native/private count query after native unload; no event dispatch");
         }else Log("HKX live stage 106: SKIP annotation gate");
         Log("HKX live stage 110: OBSERVED private virtual storage expanded to 16 slots; only verified sampling slots installed");
+        if(payload->motionSamples.size()>=2){
+            float dur=0;std::memcpy(&dur,payload->motionView.data()+0x30,4);
+            std::uintptr_t ptr=0;std::memcpy(&ptr,payload->motionView.data()+0x38,8);
+            const bool owned=ptr==reinterpret_cast<std::uintptr_t>(payload->motionSamples.data())&&
+                std::isfinite(dur)&&dur>0;
+            Log("HKX live stage 114 post-unload: "+std::string(owned?"PASS":"INCONCLUSIVE")+
+                " owned motion sample storage");
+            bool finite=owned;
+            if(owned){
+                const auto& samples=payload->motionSamples;
+                for(const auto& sample:samples)for(float x:sample)finite=finite&&std::isfinite(x);
+            }
+            Log("HKX live stage 115: SKIP native root motion sampler helper not verified; private samples finite="+std::to_string(finite));
+            Log("HKX live stage 116: SKIP native delta ABI not verified");
+        }else Log("HKX live stages 114-116: SKIP no reconstructed root motion");
+        // Validate independently owned annotation record bytes after native
+        // unload against the original relocated file, including text offsets.
+        bool recordsOK=true;
+        std::size_t recordIndex=0;
+        const auto& pk=payload->pack;
+        const auto trackEdge=pk.edges.find(pk.animation+0x28);
+        const auto trackCount=ale::PackU32(pk.bytes.data()+pk.animation+0x30);
+        if(trackCount&&trackEdge==pk.edges.end())recordsOK=false;
+        for(unsigned track=0;recordsOK&&track<trackCount;++track){
+            const auto off=trackEdge->second+std::size_t(track)*24;
+            if(off>pk.bytes.size()||pk.bytes.size()-off<24){recordsOK=false;break;}
+            const auto count=ale::PackU32(pk.bytes.data()+off+16);
+            const auto entries=pk.edges.find(off+8);
+            if(count&&(entries==pk.edges.end()||entries->second>pk.bytes.size()||
+                std::size_t(count)>(pk.bytes.size()-entries->second)/16)){recordsOK=false;break;}
+            for(unsigned i=0;recordsOK&&i<count;++i){
+                const auto field=entries->second+std::size_t(i)*16;
+                const auto textEdge=pk.edges.find(field+8);
+                if(recordIndex>=payload->annotations.size()||textEdge==pk.edges.end()){recordsOK=false;break;}
+                const auto& record=payload->annotations[recordIndex++];
+                float time=0;std::memcpy(&time,pk.bytes.data()+field,4);
+                const auto pos=textEdge->second;
+                recordsOK=record.track==track&&record.time==time&&pos<pk.bytes.size()&&
+                    record.text.size()<pk.bytes.size()-pos&&pk.bytes[pos+record.text.size()]==0&&
+                    std::memcmp(pk.bytes.data()+pos,record.text.data(),record.text.size())==0;
+            }
+        }
+        recordsOK=recordsOK&&recordIndex==payload->annotations.size();
+        Log("HKX live stage 117: "+std::string(recordsOK&&recordIndex?"PASS":recordsOK?"SKIP":"INCONCLUSIVE")+
+            " owned record/file equivalence after unload; native GetAnnotations output not invoked");
         const bool independentOK=stable&&ProbeNativeControl(*payload,
             reinterpret_cast<std::uintptr_t>(independentViews[activeLiveProbe]->binding.data()),true);
         Log("HKX control stage 81: "+std::string(independentOK?"PASS":"INCONCLUSIVE")+
@@ -1845,6 +1890,9 @@ namespace {
             readerTelemetry->privateArray==0&&readerTelemetry->extendedWrapper==0;
         Log("HKX live stage 98: "+std::string(fallbackOnly?"PASS":"INCONCLUSIVE")+
             " native reader remains fallback-only; no live extended binding published");
+        Log("HKX live stage 118: SKIP no verified clip deactivation observer; existing hook chain preserved");
+        Log("HKX live stage 119: "+std::string(ownedAfterRetire?"PASS":"INCONCLUSIVE")+
+            " independent payload ownership only; no native graph ownership transfer");
         Log("HKX live stage 111: SKIP native clip ownership transfer not proven; private control destruction only");
         Log("HKX live stage 104: SKIP publication blocked; full sampling="+
             std::to_string(multiFramePassed[0]&&multiFramePassed[1])+
@@ -2624,7 +2672,7 @@ namespace {
                     const std::uint32_t cap=count|0x80000000u;
                     std::memcpy(retained->motionView.data()+0x44,&cap,4);
                 }else retained->motionSamples.clear();
-                Log("HKX live stage 107: "+std::string(rootOK?"PASS":"INCONCLUSIVE")+
+                Log("HKX live stage 114: "+std::string(rootOK?"PASS":"INCONCLUSIVE")+
                     " independent root motion samples="+std::to_string(retained->motionSamples.size())+
                     "; no object finishing");
                 Log("HKX live stages 108-109: SKIP root motion helper and delta ABI not verified");
@@ -2956,7 +3004,8 @@ namespace {
     }
     // Bounded preflight of actual file bytes before any native Queue.
     // This filters unsupported candidates, not a guarantee of sampling.
-    bool PreflightIndependentCandidate(std::string name) {
+    bool PreflightIndependentCandidate(std::string name,bool* motion=nullptr) {
+        if(motion)*motion=false;
         std::replace(name.begin(),name.end(),'/',static_cast<char>(92));
         auto lower=name;
         std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
@@ -2980,6 +3029,7 @@ namespace {
         const auto parsed=ale::InspectPack(bytes,true);
         if(!parsed.fixups)return false;
         const auto pack=ale::RelocatePack(bytes,parsed);
+        if(motion&&pack.linked)*motion=pack.edges.contains(pack.animation+0x20);
         return pack.linked&&(pack.type==3||pack.type==5)&&pack.tracks>0&&
             pack.tracks<=4096&&pack.floatTracks<=4096;
     }
@@ -3035,20 +3085,23 @@ namespace {
                     LoaderBindingSnapshot(character,static_cast<std::uint16_t>(i),&candidate);
                     if (!candidate.set || !candidate.wrapper ||
                         (candidate.state!=ale::Residency::absent && candidate.state!=ale::Residency::resident)) continue;
-                    if(preflightAttempts>=8)break;
+                    if(preflightAttempts>=24)break;
                     ++preflightAttempts;
-                    bool compatible=false;
-                    try {compatible=PreflightIndependentCandidate(current);}catch(...){}
+                    bool compatible=false,hasMotion=false;
+                    try {compatible=PreflightIndependentCandidate(current,&hasMotion);}catch(...){}
                     Log("HKX binding stage 60: "+std::string(compatible?"PASS":"SKIP")+
                         " candidate="+std::to_string(i)+" attempt="+std::to_string(preflightAttempts)+
                         " path="+current+"; file preflight only");
                     if(!compatible)continue;
-                    if (candidate.state==ale::Residency::absent) {
+                    if(hasMotion&&candidate.state==ale::Residency::absent){
+                        Log("HKX live stage 113: PASS root motion candidate="+current);
                         index=i; name=current; observation=candidate; return true;
                     }
-                    if (fallback<0) { fallback=i; fallbackName=current; fallbackObservation=candidate; }
+                    if(fallback<0||(candidate.state==ale::Residency::absent&&fallbackObservation.state!=ale::Residency::absent)){
+                        fallback=i;fallbackName=current;fallbackObservation=candidate;
+                    }
                 }
-                if (fallback>=0) { index=fallback; name=fallbackName; observation=fallbackObservation; return true; }
+                if (fallback>=0) { Log("HKX live stage 113: SKIP no absent root-motion candidate in bounded scan; fallback"); index=fallback; name=fallbackName; observation=fallbackObservation; return true; }
                 return false;
             };
             if (liveReload) {
@@ -3453,6 +3506,34 @@ namespace {
                 if (ReadValue(a,vt) && vt==setType.address() &&
                     ReadValue(a+0x18,count) && count==names.size() &&
                     count>=before && count<=65534) {
+                    // Build an independent producer-side catalog from the real
+                    // registration callback. IDs are 32-bit and do not replace
+                    // existing native IDs; names are copied, no graph pointers retained.
+                    std::vector<std::string> catalog;
+                    catalog.reserve(static_cast<std::size_t>(count));
+                    unsigned unreadable=0;
+                    for(int i=0;i<count;++i){
+                        std::string value;
+                        std::uintptr_t raw=0;
+                        if(!ReadValue(reinterpret_cast<std::uintptr_t>(names.data())+8ULL*i,raw)||
+                            !raw||!ReadSmallString(raw&~std::uintptr_t{1},value))++unreadable;
+                        catalog.push_back(std::move(value));
+                    }
+                    // Test the 32-bit catalog using a distinct namespace above
+                    // the native cap. This does not recover rejected OAR names.
+                    constexpr std::uint32_t first=65536;
+                    const std::uint32_t last=first+static_cast<std::uint32_t>(catalog.size())-1;
+                    auto lookup=[&](std::uint32_t id)->const std::string*{
+                        if(id<first||id-first>=catalog.size())return nullptr;
+                        return &catalog[id-first];
+                    };
+                    const bool catalogOK=!unreadable&&lookup(first)&&lookup(last)&&
+                        !lookup(static_cast<std::uint16_t>(last))&&!lookup(last+1)&&
+                        *lookup(first)==catalog.front()&&*lookup(last)==catalog.back();
+                    Log("HKX live stage 120: "+std::string(catalogOK?"PASS":"INCONCLUSIVE")+
+                        " producer catalog native names="+std::to_string(catalog.size())+
+                        " unreadable="+std::to_string(unreadable)+" first="+std::to_string(first)+
+                        " last="+std::to_string(last)+"; audit only, no overflow producer interception");
                     originalNameCount.store(before,std::memory_order_release);
                     registeredNameCount.store(count,std::memory_order_release);
                     Log("Live probe: original/Pandora-table count="+std::to_string(before)+

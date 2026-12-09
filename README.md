@@ -175,3 +175,6 @@ Correct full bridge fingerprint length using byte count, log individual gate res
 
 ## v0.9.2
 Own annotation records, compare exact native annotation count leaf across four time windows after native unload using validated private array data. Compare and reconstruct independent root-motion sample storage from observed native layout; root motion execution and delta still gated pending helper verification. Expand private virtual table storage without installing unknown entries. Inspect HipGuard 0.7.12 binary wrappers and saved original chain pointers from user-supplied DLL evidence; no modifications to HipGuard, Injector or OAR. Native clip ownership transfer and graph publication remain blocked. Build/runtime pending.
+
+## v0.9.3
+Prioritize absent root-motion HKX in bounded 24-candidate preflight, retain ordinary fallback. Verify reconstructed root motion storage after unload and owned annotation records against relocated file. Audit actual registration names via local 32-bit catalog above 65535; no rejected producer names recovered and catalog is diagnostic only. No native root motion execution, native annotation output dispatch, or deactivation hook yet. No live graph publication or actual cap increase. Build/runtime pending.
