@@ -66,7 +66,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.5 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.6 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3807,10 +3807,55 @@ namespace {
         std::uintptr_t strings=0;
         std::uint64_t generation=0;
         ale::RejectionRegistry rejected;
+        ale::ReplacementIdentities sourceCandidates;
+        bool sourceTarget=false;
         RegistrationScope* previous=nullptr;
     };
     ale::RejectionSnapshots rejectionSnapshots;
     thread_local RegistrationScope* registrationScope=nullptr;
+    // Source-level bridge, not an arbitrary DLL patch. Called synchronously
+    // only from the OAR limit branch after its duplicate/hash checks.
+    std::uint32_t RecordSourceOverflow(const void* strings,std::uint32_t count,
+        std::uint32_t limit,std::uint32_t originalIndex,
+        const char* original,std::uint32_t originalLen,
+        const char* group,std::uint32_t groupLen,
+        const char* asset,std::uint32_t assetLen,std::uint32_t variant) noexcept {
+        try{
+            static const bool enabled=[]{
+                const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+                return ::GetPrivateProfileIntW(L"Experimental",L"EnableOarSourceOverflowBridge",0,ini.c_str())==1;
+            }();
+            auto* scope=registrationScope;
+            if(!enabled||!nativeEnabled||!scope||!scope->sourceTarget||!scope->generation||
+                scope->strings!=reinterpret_cast<std::uintptr_t>(strings)||
+                !limit||limit>65534||count<limit||count>65534||originalIndex>=count||variant>1)return 0;
+            std::int32_t observed=0;
+            if(!ReadValue(scope->strings+0x38,observed)||observed!=static_cast<std::int32_t>(count))return 0;
+            auto copy=[](const char* p,std::uint32_t len,std::string& out){
+                if(!p||!len||len>4096)return false;
+                out.resize(len);
+                SIZE_T got=0;
+                return ::ReadProcessMemory(::GetCurrentProcess(),p,out.data(),len,&got)&&got==len&&
+                    out.find(char{0})==std::string::npos&&out.find(char{10})==std::string::npos&&
+                    out.find(char{13})==std::string::npos;
+            };
+            ale::ReplacementIdentity candidate;
+            candidate.originalIndex=static_cast<std::uint16_t>(originalIndex);
+            candidate.variant=variant!=0;
+            if(!copy(original,originalLen,candidate.originalPath)||
+                !copy(group,groupLen,candidate.groupPath)||!copy(asset,assetLen,candidate.assetPath))return 0;
+            candidate.assetPath=NormalizeProducerPath(std::move(candidate.assetPath));
+            if(candidate.assetPath.empty()||scope->sourceCandidates.size()>=ale::AdditionalIds::defaultCapacity)return 0;
+            const auto id=scope->rejected.record(candidate.assetPath);
+            if(!id)return 0;
+            scope->sourceCandidates.insert(std::move(candidate));
+            try { if(scope->sourceCandidates.size()<=8)
+                Log("HKX live stage 167: OBSERVED source overflow captured ID="+std::to_string(*id)+
+                    " generation="+std::to_string(scope->generation)+"; native replacement skipped, not playable");
+            }catch(...){}
+            return *id;
+        }catch(...){return 0;}
+    }
     std::atomic<std::uint64_t> registrationGeneration{0};
     void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
         void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
@@ -3854,6 +3899,7 @@ namespace {
         {
             RegistrationScope scope;
             scope.strings=reinterpret_cast<std::uintptr_t>(strings);
+            scope.sourceTarget=!snapshotProject.empty()&&!snapshotDirectory.empty();
             scope.generation=registrationGeneration.fetch_add(1,std::memory_order_relaxed)+1;
             scope.previous=registrationScope;
             struct Restore {
@@ -3865,7 +3911,7 @@ namespace {
             completedGeneration=scope.generation;
             if(scope.rejected.size())try {
                 auto snap=std::make_shared<ale::RejectionSnapshots::Snapshot>(
-                    ale::RejectionSnapshots::Snapshot{scope.generation,snapshotProject,snapshotDirectory,std::move(scope.rejected)});
+                    ale::RejectionSnapshots::Snapshot{scope.generation,snapshotProject,snapshotDirectory,std::move(scope.rejected),std::move(scope.sourceCandidates)});
                 const bool published=rejectionSnapshots.publish(snap);
                 const auto lease=rejectionSnapshots.acquire(snapshotProject,snapshotDirectory,scope.generation);
                 Log("HKX live stage 164: "+std::string(published&&lease==snap?"PASS":"INCONCLUSIVE")+
@@ -4365,6 +4411,14 @@ namespace {
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
+}
+
+extern "C" __declspec(dllexport) std::uint32_t ALE_RecordOarOverflowV1(
+    const void* strings,std::uint32_t count,std::uint32_t limit,std::uint32_t originalIndex,
+    const char* original,std::uint32_t originalLen,const char* group,std::uint32_t groupLen,
+    const char* asset,std::uint32_t assetLen,std::uint32_t variant) noexcept {
+    return RecordSourceOverflow(strings,count,limit,originalIndex,original,originalLen,
+        group,groupLen,asset,assetLen,variant);
 }
 
 SKSEPluginLoad(const SKSE::LoadInterface* skse) {

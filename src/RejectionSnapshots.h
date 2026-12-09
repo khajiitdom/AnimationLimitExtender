@@ -1,5 +1,6 @@
 #pragma once
 #include "RejectionRegistry.h"
+#include "ReplacementIdentity.h"
 #include <memory>
 #include <mutex>
 #include <map>
@@ -12,6 +13,7 @@ public:
         std::uint64_t generation;
         std::string project, directory;
         RejectionRegistry entries;
+        ReplacementIdentities candidates;
     };
     using Lease=std::shared_ptr<const Snapshot>;
     bool publish(Lease value) {
