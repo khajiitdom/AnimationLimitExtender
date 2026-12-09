@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.9 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.0 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -594,6 +594,46 @@ namespace {
     // Inspect the currently chained targets, never call a guessed signature.
     void ActivationObserver(RE::hkbClipGenerator*,const RE::hkbContext&);
     std::atomic<bool> lifecycleCaptured{false};
+    // Resolve image ownership and bounded direct/indirect jump stubs.
+    // No calls to discovered addresses, and no assumptions about hook ABI.
+    bool AuditLifecycleTarget(std::uintptr_t entry,unsigned slot) {
+        for(unsigned hop=0;hop<4&&entry;++hop){
+            MEMORY_BASIC_INFORMATION info{};
+            if(!::VirtualQuery(reinterpret_cast<const void*>(entry),&info,sizeof(info))||
+                info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
+                !(info.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY)))return false;
+            if(info.Type==MEM_IMAGE){
+                wchar_t path[1024]{};
+                const auto module=reinterpret_cast<HMODULE>(info.AllocationBase);
+                const auto n=::GetModuleFileNameW(module,path,1024);
+                if(n&&n<1024){
+                    Log("HKX lifecycle owner slot="+std::to_string(slot)+" hop="+std::to_string(hop)+
+                        " module="+fs::path(path).filename().string()+
+                        " RVA="+std::to_string(entry-reinterpret_cast<std::uintptr_t>(module)));
+                    if(module==::GetModuleHandleW(nullptr))SnapshotLoaderEntry(entry,"native clip lifecycle consumer "+std::to_string(slot));
+                    return true;
+                }
+            }
+            std::array<unsigned char,14> code{};
+            if(!ReadValue(entry,code))return false;
+            std::int32_t disp=0;
+            std::uintptr_t next=0;
+            if(code[0]==0xe9){
+                std::memcpy(&disp,code.data()+1,4);
+                next=static_cast<std::uintptr_t>(static_cast<std::intptr_t>(entry+5)+disp);
+            }else if(code[0]==0xff&&code[1]==0x25){
+                std::memcpy(&disp,code.data()+2,4);
+                ReadValue(static_cast<std::uintptr_t>(static_cast<std::intptr_t>(entry+6)+disp),next);
+            }else if(code[0]==0x48&&code[1]==0xb8&&code[10]==0xff&&code[11]==0xe0){
+                std::memcpy(&next,code.data()+2,8);
+            }
+            Log("HKX lifecycle trampoline slot="+std::to_string(slot)+" hop="+std::to_string(hop)+
+                " address="+std::to_string(entry)+" next="+std::to_string(next));
+            if(!next||next==entry)return false;
+            entry=next;
+        }
+        return false;
+    }
     void AuditClipLifecycle() {
         if(lifecycleCaptured.exchange(true))return;
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
@@ -604,10 +644,13 @@ namespace {
             const bool native=ExecutableInModule(entry,::GetModuleHandleW(nullptr));
             const bool injector=ExecutableInModule(entry,::GetModuleHandleW(L"AnimationInjector.dll"));
             const bool oar=ExecutableInModule(entry,::GetModuleHandleW(L"OpenAnimationReplacer.dll"));
-            if(native||injector||oar||entry==reinterpret_cast<std::uintptr_t>(&ActivationObserver))++valid;
+            const bool owner=AuditLifecycleTarget(entry,slot);
+            if(owner)++valid;
+            if(slot==5||slot==7)Log("HKX live stage "+std::to_string(slot==5?99:100)+": "+
+                std::string(owner?"PASS":"INCONCLUSIVE")+" consumer ownership inventory; not hooked");
             Log("HKX lifecycle slot="+std::to_string(slot)+" native="+std::to_string(native)+
                 " injector="+std::to_string(injector)+" oar="+std::to_string(oar));
-            if(native)SnapshotLoaderEntry(entry,"native clip lifecycle slot "+std::to_string(slot));
+
         }
         Log("HKX live stage 92: "+std::string(valid==4?"PASS":"INCONCLUSIVE")+
             " lifecycle vtable inventory only; no deactivation hook");
@@ -665,6 +708,22 @@ namespace {
         if(attached){
             try {Log("HKX live stage 97: OBSERVED global reader delta="+std::to_string(hitsAfter-hitsBefore)+
                 " during activation; concurrent hits possible, no clip-specific proof");}catch(...){}
+        }
+        // Numeric snapshot of the live control while the original activation
+        // caller still owns the clip. No reference acquisition or retention.
+        if(attached){
+            try{
+                std::uintptr_t control=0,controlVT=0,binding=0,clipBinding=0;
+                std::uint16_t flags=0,refs=0;
+                const bool readable=ReadValue(key.clip+0x88,control)&&control&&
+                    ReadValue(control,controlVT)&&ReadValue(control+8,flags)&&ReadValue(control+0xa,refs)&&
+                    ReadValue(control+0x38,binding)&&ReadValue(key.clip+0xa0,clipBinding);
+                const auto expected=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr))+0xbd9230+0xdb1088;
+                Log("HKX live stage 101: "+std::string(readable&&controlVT==expected?"OBSERVED":"SKIP")+
+                    " native control flags="+std::to_string(flags)+" refs="+std::to_string(refs)+
+                    " binding present="+std::to_string(bool(binding))+" clip binding present="+
+                    std::to_string(bool(clipBinding))+"; observation only");
+            }catch(...){}
         }
         sidecar.retire();
         if(attached){
@@ -1549,7 +1608,8 @@ namespace {
             const auto update=base+0xbd9440,full=base+0xc32280,fullBridge=base+0xbe0a60;
             const bool updateCode=ControlCodeMatches(update,0x308,0xdff88dedu);
             const bool fullCode=ControlCodeMatches(full,44,0x6ce40e5bu)&&
-                ControlCodeMatches(fullBridge,42,0x63adea3du);
+                ControlCodeMatches(fullBridge,43,0x63adea3du);
+            Log("HKX full dispatch gate: wrapper="+std::to_string(ControlCodeMatches(full,44,0x6ce40e5bu))+" bridge="+std::to_string(ControlCodeMatches(fullBridge,43,0x63adea3du)));
             std::uintptr_t fullSlot=0;
             const bool fullDispatch=fullCode&&ReadValue(vt+24,fullSlot)&&fullSlot==full;
             float duration=0;
@@ -1750,6 +1810,9 @@ namespace {
             readerTelemetry->privateArray==0&&readerTelemetry->extendedWrapper==0;
         Log("HKX live stage 98: "+std::string(fallbackOnly?"PASS":"INCONCLUSIVE")+
             " native reader remains fallback-only; no live extended binding published");
+        Log("HKX live stage 104: SKIP publication blocked; full sampling="+
+            std::to_string(multiFramePassed[0]&&multiFramePassed[1])+
+            " real clip lifetime, root motion, event dispatch and producer registration not proven");
         independentViews[0].reset();independentViews[1].reset();
         Log("HKX control stage 84 final: "+std::string(stableViews?"PASS":"INCONCLUSIVE")+
             " both stable views retained until suite retirement");
@@ -2407,6 +2470,68 @@ namespace {
         Log("HKX live stage 95: "+std::string(annotationRead&&annotationCount==privateAnnotations?"PASS":"INCONCLUSIVE")+
             " annotation track counts native="+std::to_string(annotationCount)+" private="+
             std::to_string(privateAnnotations)+"; no event playback");
+        // hkaAnnotationTrack sizeof 0x18, Annotation sizeof 0x10
+        // (CommonLibSSE-NG v3.7.0). Compare bounded track arrays and
+        // serialized strings using resolved file offsets, not native pointers.
+        const auto& pack=retained->pack;
+        auto range=[&](std::size_t off,std::size_t n){
+            return off<=pack.bytes.size()&&n<=pack.bytes.size()-off;
+        };
+        auto stringEqual=[&](std::uintptr_t ptr,std::size_t field){
+            const auto edge=pack.edges.find(field);
+            if(!ptr)return edge==pack.edges.end();
+            if(edge==pack.edges.end())return false;
+            std::string nativeText;
+            if(!ReadSmallString(ptr&~std::uintptr_t{1},nativeText))return false;
+            const auto off=edge->second;
+            return nativeText.size()<256&&range(off,nativeText.size()+1)&&
+                pack.bytes[off+nativeText.size()]==0&&
+                std::memcmp(pack.bytes.data()+off,nativeText.data(),nativeText.size())==0;
+        };
+        bool annotationsOK=annotationRead&&annotationCount==privateAnnotations&&annotationCount<=4096;
+        unsigned compared=0;
+        const auto tracksEdge=pack.edges.find(pack.animation+0x28);
+        if(annotationsOK&&annotationCount){
+            annotationsOK=nativeAnnotations&&tracksEdge!=pack.edges.end()&&
+                range(tracksEdge->second,std::size_t(annotationCount)*0x18);
+            for(unsigned k=0;annotationsOK&&k<annotationCount;++k){
+                const auto off=tracksEdge->second+std::size_t(k)*0x18;
+                const auto addr=nativeAnnotations+std::size_t(k)*0x18;
+                std::uintptr_t namePtr=0,entries=0;std::uint32_t count=0;
+                annotationsOK=ReadValue(addr,namePtr)&&ReadValue(addr+8,entries)&&
+                    ReadValue(addr+0x10,count)&&count==ale::PackU32(pack.bytes.data()+off+0x10)&&
+                    count<=4096&&compared+count<=8192&&stringEqual(namePtr,off);
+                const auto edge=pack.edges.find(off+8);
+                if(annotationsOK&&count){
+                    annotationsOK=entries&&edge!=pack.edges.end()&&range(edge->second,std::size_t(count)*16);
+                    for(unsigned j=0;annotationsOK&&j<count;++j){
+                        const auto file=edge->second+std::size_t(j)*16;
+                        const auto native=entries+std::size_t(j)*16;
+                        float nt=0,ft=0;std::uintptr_t txt=0;
+                        std::memcpy(&ft,pack.bytes.data()+file,4);
+                        annotationsOK=ReadValue(native,nt)&&ReadValue(native+8,txt)&&
+                            std::isfinite(nt)&&nt==ft&&stringEqual(txt,file+8);
+                        if(annotationsOK)++compared;
+                    }
+                }
+            }
+        }
+        Log("HKX live stage 102: "+std::string(!compared&&annotationsOK?"SKIP":annotationsOK?"PASS":"INCONCLUSIVE")+
+            " annotation records compared="+std::to_string(compared)+"; metadata only, no dispatch");
+        const auto motionEdge=pack.edges.find(pack.animation+0x20);
+        if(nativeMotion&&motionEdge!=pack.edges.end()){
+            std::uintptr_t motionVT=0;
+            const bool read=ReadValue(nativeMotion,motionVT)&&motionVT&&range(motionEdge->second,16);
+            Log("HKX live stage 103: "+std::string(read?"OBSERVED":"INCONCLUSIVE")+
+                " nonempty root motion object; sampler ABI not invoked");
+            if(read){
+                for(unsigned j=0;j<4;++j){
+                    std::uintptr_t fn=0;
+                    if(ReadValue(motionVT+j*8,fn)&&ExecutableInModule(fn,exe))
+                        SnapshotLoaderEntry(fn,"native extracted motion virtual candidate "+std::to_string(j));
+                }
+            }
+        }else Log("HKX live stage 103: SKIP no matching nonempty root motion object");
         retained->partial=partialSampler;retained->tracks=tracks;retained->floats=floatTracks;
         retained->time=t;retained->name=path;
         retained->digest=PayloadDigest(retained->pack.bytes);

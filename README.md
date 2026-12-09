@@ -169,3 +169,6 @@ Stages 84–91: retain nonmoving heap-owned private sampler/binding views and pa
 
 ## v0.8.9
 Correct exact full sampler/bridge lengths, include RET in full wrapper comparison, separate update/partial sampling from full-track dispatch gate. Stage 92 clip lifecycle vtable inventory; 93 native animation virtual candidate inventory; 94 root-motion pointer presence and 95 annotation track count comparison (metadata only); 96 private payload retention after registry retirement; 97 aggregate reader hit delta during activation (not clip-specific); 98 verify fallback-only native reader descriptor. No new native hooks, no annotation/root motion execution, no live binding publication or actual limit increase. Build/runtime pending.
+
+## v0.9.0
+Correct full bridge fingerprint length using byte count, log individual gate results. Resolve lifecycle module owners and bounded trampoline targets; inspect existing native control header during bounded activation samples. Compare annotation records with serialized time/string metadata, inspect nonempty extracted motion virtual candidates if available. No annotation dispatch or root-motion execution, no new hooks, no live binding publication. Stage 104 remains blocked pending genuine lifetime and producer registration. Build/runtime pending.
