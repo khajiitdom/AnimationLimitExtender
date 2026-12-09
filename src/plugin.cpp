@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3864,6 +3864,61 @@ namespace {
                                     "; unwind range only; cold fragments may lie outside");
                             }else Log("HKX live stage 154: SKIP no verified unwind bounds");
                             Log("HKX live stage 155: SKIP overflow branch requires instruction-level offline analysis");
+                            // Offline disassembly of the v0.9.8 capture supplied these
+                            // instruction-boundary call sites. Match all five bytes before use.
+                            struct Candidate { std::uint32_t site,target; std::array<unsigned char,5> fingerprint; };
+                            constexpr std::array<Candidate,4> candidates{{
+                                {0xd7fbe,0x12c4f0,{0xe8,0x2d,0x45,0x05,0x00}},
+                                {0xd819b,0x94cb0,{0xe8,0x10,0xcb,0xfb,0xff}},
+                                {0xd84a6,0x8ad00,{0xe8,0x55,0x28,0xfb,0xff}},
+                                {0xd85e7,0x12d670,{0xe8,0x84,0x50,0x05,0x00}}
+                            }};
+                            unsigned matched=0,complete=0;
+                            std::size_t budget=0x10000;
+                            for(const auto& candidate:candidates){
+                                if(!bounds||candidate.site<entry->BeginAddress||
+                                    candidate.site>=entry->EndAddress||entry->EndAddress-candidate.site<5)continue;
+                                const auto site=base+candidate.site;
+                                std::array<unsigned char,5> call{};
+                                if(!ExecutableInModule(site,oarModule)||!ExecutableInModule(site+4,oarModule)||
+                                    !ReadValue(site,call)||call!=candidate.fingerprint)continue;
+                                std::int32_t displacement=0;
+                                std::memcpy(&displacement,call.data()+1,4);
+                                const auto target=site+5+static_cast<std::intptr_t>(displacement);
+                                if(target!=base+candidate.target||!ExecutableInModule(target,oarModule))continue;
+                                ++matched;
+                                DWORD64 targetBase=0;
+                                const auto fn=::RtlLookupFunctionEntry(static_cast<DWORD64>(target),&targetBase,nullptr);
+                                if(!fn||targetBase!=base||fn->BeginAddress!=candidate.target||
+                                    fn->EndAddress<=fn->BeginAddress||fn->EndAddress-fn->BeginAddress>budget){
+                                    Log("OAR callee skipped RVA="+std::to_string(candidate.target)+"; no exact bounded unwind range");
+                                    continue;
+                                }
+                                const std::size_t size=fn->EndAddress-fn->BeginAddress;
+                                budget-=size;
+                                std::size_t read=0;
+                                Log("OAR callee begin RVA="+std::to_string(candidate.target)+" bytes="+std::to_string(size));
+                                for(std::size_t off=0;off<size;off+=16){
+                                    const auto count=(std::min)(std::size_t{16},size-off);
+                                    std::array<unsigned char,16> data{};
+                                    bool ok=true;
+                                    for(std::size_t j=0;j<count;++j){
+                                        if(!ExecutableInModule(target+off+j,oarModule)||!ReadValue(target+off+j,data[j])){ok=false;break;}
+                                    }
+                                    if(!ok)break;
+                                    std::ostringstream line;line<<"OAR callee "<<std::hex<<candidate.target<<" +"<<std::setw(4)<<std::setfill('0')<<off<<":";
+                                    for(std::size_t j=0;j<count;++j)line<<" "<<std::setw(2)<<static_cast<unsigned>(data[j]);
+                                    Log(line.str());
+                                    read+=count;
+                                }
+                                if(read==size)++complete;
+                                Log("OAR callee end RVA="+std::to_string(candidate.target)+" captured="+std::to_string(read)+" expected="+std::to_string(size));
+                            }
+                            Log("HKX live stage 156: "+std::string(matched==candidates.size()?"PASS":"INCONCLUSIVE")+
+                                " verified call fingerprints="+std::to_string(matched)+"/4");
+                            Log("HKX live stage 157: "+std::string(complete==candidates.size()?"PASS":"INCONCLUSIVE")+
+                                " complete callee unwind ranges="+std::to_string(complete)+"/4; read-only");
+                            Log("HKX live stage 158: SKIP no proven overflow semantics or native publication");
                         }else Log("HKX live stage 148: SKIP callback call fingerprint mismatch");
                     }
                     Log("HKX live stage 149: SKIP overflow rejection branch not verified");

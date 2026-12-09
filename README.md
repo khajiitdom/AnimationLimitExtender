@@ -193,3 +193,6 @@ Use UTF-8 catalog keys and preserve wide filesystem paths; log exception message
 
 ## v0.9.8
 Capture the verified OAR internal producer x64 unwind range (bounded to 64 KiB), including partial final lines. Report exact capture completeness; cold fragments may remain outside the range. Overflow semantics and native publication remain unverified and blocked. Build/runtime pending.
+
+## v0.9.9
+Read-only capture of four instruction-boundary OAR callees from v0.9.8 offline disassembly, with exact call fingerprints, target checks and a combined 64 KiB unwind capture budget. A 16-bit argument was observed, but its semantics remain unverified. No overflow patch or native publication. Build/runtime pending.
