@@ -190,3 +190,6 @@ Persist a private 32-bit name catalog and deduplicate loose OAR/DAR replacement 
 
 ## v0.9.7
 Use UTF-8 catalog keys and preserve wide filesystem paths; log exception messages and per-path conversion errors. Validate an unmatched catalog asset by independently reading and relocating a bounded HKX without native Queue or registration. Capture the OAR direct internal call candidate from verified callback bytes at RVA 0x93510 + 0x77 (not an identified overflow branch). No native playback publication. Build/runtime pending.
+
+## v0.9.8
+Capture the verified OAR internal producer x64 unwind range (bounded to 64 KiB), including partial final lines. Report exact capture completeness; cold fragments may remain outside the range. Overflow semantics and native publication remain unverified and blocked. Build/runtime pending.

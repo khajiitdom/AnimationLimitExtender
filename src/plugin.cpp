@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3831,13 +3831,39 @@ namespace {
                             const auto internal=resolved+0x7c+0x44214;
                             Log("HKX live stage 148: OBSERVED direct producer candidate RVA="+
                                 std::to_string(internal-reinterpret_cast<std::uintptr_t>(oarModule)));
-                            for(std::size_t off=0;off<0x800;off+=16){
-                                std::array<unsigned char,16> bytes{};
-                                if(!ExecutableInModule(internal+off,oarModule)||!ExecutableInModule(internal+off+15,oarModule)||!ReadValue(internal+off,bytes))break;
-                                std::ostringstream line;line<<"OAR internal +"<<std::hex<<std::setw(4)<<std::setfill('0')<<off<<":";
-                                for(auto byte:bytes)line<<" "<<std::setw(2)<<static_cast<unsigned>(byte);
-                                Log(line.str());
-                            }
+                            // Use the x64 unwind entry, not a guessed function length.
+                            DWORD64 imageBase=0;
+                            const auto entry=::RtlLookupFunctionEntry(static_cast<DWORD64>(internal),&imageBase,nullptr);
+                            const auto base=reinterpret_cast<std::uintptr_t>(oarModule);
+                            constexpr std::size_t maxCapture=0x10000;
+                            const bool bounds=entry&&imageBase==base&&entry->EndAddress>entry->BeginAddress&&
+                                base+entry->BeginAddress==internal&&entry->EndAddress-entry->BeginAddress<=maxCapture;
+                            Log("HKX live stage 153: "+std::string(bounds?"PASS":"INCONCLUSIVE")+
+                                "; exact entry and bounded x64 unwind range required");
+                            if(bounds){
+                                const std::size_t length=entry->EndAddress-entry->BeginAddress;
+                                std::size_t captured=0;
+                                Log("OAR unwind range begin RVA="+std::to_string(entry->BeginAddress)+
+                                    " end RVA="+std::to_string(entry->EndAddress)+" bytes="+std::to_string(length));
+                                for(std::size_t off=0;off<length;off+=16){
+                                    const auto count=(std::min)(std::size_t{16},length-off);
+                                    std::array<unsigned char,16> bytes{};
+                                    bool readable=true;
+                                    for(std::size_t j=0;j<count;++j){
+                                        if(!ExecutableInModule(internal+off+j,oarModule)||
+                                            !ReadValue(internal+off+j,bytes[j])){readable=false;break;}
+                                    }
+                                    if(!readable)break;
+                                    std::ostringstream line;line<<"OAR internal +"<<std::hex<<std::setw(4)<<std::setfill('0')<<off<<":";
+                                    for(std::size_t j=0;j<count;++j)line<<" "<<std::setw(2)<<static_cast<unsigned>(bytes[j]);
+                                    Log(line.str());
+                                    captured+=count;
+                                }
+                                Log("HKX live stage 154: "+std::string(captured==length?"PASS":"INCONCLUSIVE")+
+                                    " captured="+std::to_string(captured)+" expected="+std::to_string(length)+
+                                    "; unwind range only; cold fragments may lie outside");
+                            }else Log("HKX live stage 154: SKIP no verified unwind bounds");
+                            Log("HKX live stage 155: SKIP overflow branch requires instruction-level offline analysis");
                         }else Log("HKX live stage 148: SKIP callback call fingerprint mismatch");
                     }
                     Log("HKX live stage 149: SKIP overflow rejection branch not verified");
