@@ -27,6 +27,7 @@
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
+#include "RejectionSnapshots.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -65,7 +66,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3771,12 +3772,15 @@ namespace {
         ale::RejectionRegistry rejected;
         RegistrationScope* previous=nullptr;
     };
+    ale::RejectionSnapshots rejectionSnapshots;
     thread_local RegistrationScope* registrationScope=nullptr;
     std::atomic<std::uint64_t> registrationGeneration{0};
     void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
         void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
         auto original = priorRegistration.load(std::memory_order_acquire);
         int before = 0;
+        std::string snapshotProject,snapshotDirectory;
+        std::uint64_t completedGeneration=0;
         try {
             std::string project, directory;
             std::uintptr_t name = 0, vt = 0;
@@ -3803,6 +3807,7 @@ namespace {
             const bool targetProject=validProject && _stricmp(project.c_str(),"DefaultFemale")==0;
             const bool targetPath=validPath && _stricmp(normalized.c_str(),R"(Actors\Character)")==0;
             if (targetProject && !targetPath) Log("Registration probe: DefaultFemale path guard rejected: "+normalized);
+            if(targetProject&&targetPath){snapshotProject="DefaultFemale";snapshotDirectory=R"(Actors\Character)";}
             if (targetProject && targetPath && set && !probeAttempted.exchange(true)) {
                 const auto& names=*reinterpret_cast<const RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
                 if (names.data() && names.size()>0 && names.size()<65534)
@@ -3820,10 +3825,19 @@ namespace {
             } restore{registrationScope};
             registrationScope=&scope;
             original(strings,set,loader,graph,path,annotations);
-            if(scope.rejected.size())
-                try { Log("HKX live stage 164: OBSERVED registration returned; scope="+
-                    std::to_string(scope.generation)+" rejected="+std::to_string(scope.rejected.size())+
-                    "; scope retired, no native publication"); } catch(...) {}
+            completedGeneration=scope.generation;
+            if(scope.rejected.size())try {
+                auto snap=std::make_shared<ale::RejectionSnapshots::Snapshot>(
+                    ale::RejectionSnapshots::Snapshot{scope.generation,snapshotProject,snapshotDirectory,std::move(scope.rejected)});
+                const bool published=rejectionSnapshots.publish(snap);
+                const auto lease=rejectionSnapshots.acquire(snapshotProject,snapshotDirectory,scope.generation);
+                Log("HKX live stage 164: "+std::string(published&&lease==snap?"PASS":"INCONCLUSIVE")+
+                    " completed rejection snapshot generation="+std::to_string(scope.generation)+
+                    " rejected="+std::to_string(snap->entries.size())+
+                    "; no native publication");
+                // Correlate only after the callback returns. A fatal OAR
+                // path cannot produce a completed snapshot.
+            } catch(...) {}
         }
         if (before>0) {
             try {
@@ -3867,6 +3881,28 @@ namespace {
                     if(catalogOK)try{PublishProducerCatalog(std::move(catalog));}
                     catch(const std::exception& ex){Log(std::string("HKX live stage 146: INCONCLUSIVE catalog exception: ")+ex.what());}
                     catch(...){Log("HKX live stage 146: INCONCLUSIVE unknown catalog exception");}
+                    if(catalogOK)try{
+                        const auto snapshot=rejectionSnapshots.acquire(snapshotProject,snapshotDirectory,completedGeneration);
+                        std::shared_ptr<const ProducerCatalog> inventory;
+                        {std::scoped_lock lock(producerMutex);inventory=producerCatalog;}
+                        if(snapshot&&inventory){
+                            std::size_t matched=0,native=0,missing=0;
+                            for(std::size_t n=0;n<snapshot->entries.size();++n){
+                                const auto id=ale::AdditionalIds::fromOrdinal(n);
+                                const auto* key=id?snapshot->entries.resolve(*id):nullptr;
+                                if(!key){++missing;continue;}
+                                const auto it=inventory->ids.find(*key);
+                                if(it==inventory->ids.end()){++missing;continue;}
+                                const auto ordinal=ale::AdditionalIds::ordinal(it->second,inventory->capacity);
+                                if(!ordinal){++native;continue;}
+                                if(*ordinal>=inventory->loosePaths.size()){++missing;continue;}
+                                ++matched;
+                            }
+                            Log("HKX live stage 165: OBSERVED completed rejection-to-inventory join matched="+
+                                std::to_string(matched)+" native="+std::to_string(native)+
+                                " missing="+std::to_string(missing)+"; no playable binding");
+                        }else Log("HKX live stage 165: SKIP no completed rejection snapshot");
+                    }catch(...){}
                     const auto producer=reinterpret_cast<std::uintptr_t>(original);
                     const auto oarModule=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
                     std::uintptr_t resolved=producer;
