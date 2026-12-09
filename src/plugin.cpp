@@ -26,6 +26,7 @@
 #include "SplineValidation.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
+#include "RejectionRegistry.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -64,7 +65,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.2 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.3 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3764,6 +3765,14 @@ namespace {
         return false;
     }
 
+    struct RegistrationScope {
+        std::uintptr_t strings=0;
+        std::uint64_t generation=0;
+        ale::RejectionRegistry rejected;
+        RegistrationScope* previous=nullptr;
+    };
+    thread_local RegistrationScope* registrationScope=nullptr;
+    std::atomic<std::uint64_t> registrationGeneration{0};
     void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
         void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
         auto original = priorRegistration.load(std::memory_order_acquire);
@@ -3800,7 +3809,22 @@ namespace {
                     before=names.size();
             }
         } catch (...) {}
-        original(strings,set,loader,graph,path,annotations);
+        {
+            RegistrationScope scope;
+            scope.strings=reinterpret_cast<std::uintptr_t>(strings);
+            scope.generation=registrationGeneration.fetch_add(1,std::memory_order_relaxed)+1;
+            scope.previous=registrationScope;
+            struct Restore {
+                RegistrationScope* previous;
+                ~Restore(){registrationScope=previous;}
+            } restore{registrationScope};
+            registrationScope=&scope;
+            original(strings,set,loader,graph,path,annotations);
+            if(scope.rejected.size())
+                try { Log("HKX live stage 164: OBSERVED registration returned; scope="+
+                    std::to_string(scope.generation)+" rejected="+std::to_string(scope.rejected.size())+
+                    "; scope retired, no native publication"); } catch(...) {}
+        }
         if (before>0) {
             try {
                 const auto addr=reinterpret_cast<std::uintptr_t>(strings);
@@ -4087,14 +4111,23 @@ namespace {
                 " actual OAR limit error path; count="+std::to_string(count)+
                 " limit="+std::to_string(limit)+(verified?" path="+path:"; path unavailable"));
             if(verified){
-                // A snapshot match is evidence only, not a native registration.
-                std::shared_ptr<const ProducerCatalog> catalog;
-                {std::scoped_lock lock(producerMutex);catalog=producerCatalog;}
                 const auto key=NormalizeProducerPath(path);
-                // Catalog currently has no proven project identity. Never
-                // correlate an arbitrary OAR project against a global snapshot.
-                Log("HKX live stage 163: OBSERVED rejection path key="+key+
-                    "; project-scoped ID assignment pending");
+                const auto* scope=registrationScope;
+                // Scope is established by the enclosing registration callback,
+                // and the exact same string-data object must be observed.
+                // Never retain or resolve a raw project pointer after return.
+                if(!scope||scope->strings!=strings||!scope->generation||key.empty()){
+                    Log("HKX live stage 163: INCONCLUSIVE no matching registration scope");
+                }else{
+                    const auto id=registrationScope->rejected.record(key);
+                    const auto* resolved=id?scope->rejected.resolve(*id):nullptr;
+                    const bool ok=resolved&&*resolved==key;
+                    Log("HKX live stage 163: "+std::string(ok?"PASS":"INCONCLUSIVE")+
+                        " rejection scope="+std::to_string(scope->generation)+
+                        " local ID="+std::to_string(id.value_or(0))+
+                        " unique="+std::to_string(scope->rejected.size())+
+                        " path="+key+"; scoped evidence only, no native registration");
+                }
             }
         }catch(...){}
         return oarErrorOriginal(result,message,location);
