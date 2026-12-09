@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -595,10 +595,13 @@ namespace {
     void ActivationObserver(RE::hkbClipGenerator*,const RE::hkbContext&);
     std::atomic<ActivateFn> previousDeactivate{nullptr};
     // Fixed capacity diagnostic tickets, not owning native objects.
-    struct LifecycleTicket {std::uintptr_t clip=0,character=0;std::uint64_t serial=0;};
+    struct LifecycleTicket {std::uintptr_t clip=0,character=0;std::uint64_t serial=0;std::shared_ptr<const void> lease;};
     std::array<LifecycleTicket,48> lifecycleTickets{};
     std::mutex lifecycleMutex;
     std::atomic<unsigned> lifecycleMatched{0};
+    std::shared_ptr<const void> diagnosticLease;
+    std::atomic<bool> diagnosticLeaseReady{false};
+    unsigned lateTicketCount=0;
     void DeactivationObserver(RE::hkbClipGenerator* clip,const RE::hkbContext& ctx){
         const auto original=previousDeactivate.load(std::memory_order_acquire);
         const auto address=reinterpret_cast<std::uintptr_t>(clip);
@@ -614,6 +617,10 @@ namespace {
         // Do not hold a lock across the original hook or read clip memory
         // after teardown. HipGuard's outer hook remains in the chain.
         original(clip,ctx);
+        if(ticket.lease){
+            ticket.lease.reset();
+            try{Log("HKX live stage 134: OBSERVED diagnostic lease released after original deactivation chain");}catch(...){}
+        }
         if(ticket.serial){
             lifecycleMatched.fetch_add(1,std::memory_order_relaxed);
             try{Log("HKX live stage 126: OBSERVED matched activation/deactivation serial="+std::to_string(ticket.serial)+
@@ -726,7 +733,25 @@ namespace {
         auto sample = activationSamples.load(std::memory_order_relaxed);
         while (sample < kSampleLimit &&
                !activationSamples.compare_exchange_weak(sample, sample + 1, std::memory_order_relaxed)) {}
-        if (sample >= kSampleLimit) { original(clip, context); return; }
+        if (sample >= kSampleLimit) {
+            if(diagnosticLeaseReady.load(std::memory_order_acquire)){
+                try{
+                    ale::ClipSidecar::Identity id{};std::uint16_t index=0xffff;
+                    if(CaptureClipIdentity(clip,context,1,id,index)){
+                        std::scoped_lock lock(lifecycleMutex);
+                        if(diagnosticLease&&lateTicketCount<48){
+                            for(auto& t:lifecycleTickets)if(t.clip==id.clip)t={};
+                            for(auto& t:lifecycleTickets)if(!t.serial){
+                                t={id.clip,id.character,1000ULL+lateTicketCount++,diagnosticLease};
+                                if(lateTicketCount>=48)diagnosticLeaseReady.store(false,std::memory_order_release);
+                                break;
+                            }
+                        }
+                    }
+                }catch(...){}
+            }
+            original(clip, context); return;
+        }
         std::string before;
         ale::ClipSidecar sidecar;
         ale::ClipSidecar::Identity key{};
@@ -1907,7 +1932,7 @@ namespace {
             }
         }
         recordsOK=recordsOK&&recordIndex==payload->annotations.size();
-        Log("HKX live stage 124: SKIP native annotation output ownership unverified");
+        Log("HKX live stage 132: SKIP native annotation output ownership unverified");
         Log("HKX live stage 117: "+std::string(recordsOK&&recordIndex?"PASS":recordsOK?"SKIP":"INCONCLUSIVE")+
             " owned record/file equivalence after unload; native GetAnnotations output not invoked");
         const bool independentOK=stable&&ProbeNativeControl(*payload,
@@ -1965,6 +1990,13 @@ namespace {
         const bool leaseOK=lease&&retired&&PayloadDigest(lease->pack.bytes)==lease->digest&&lease->bindingReady;
         Log("HKX live stage 127: "+std::string(leaseOK?"PASS":"INCONCLUSIVE")+
             " independent binding lease survives view and registry retirement; not a live clip lease");
+        if(leaseOK&&previousDeactivate.load(std::memory_order_acquire)){
+            std::scoped_lock lock(lifecycleMutex);
+            diagnosticLease=std::make_shared<const std::uint64_t>(lease->digest);
+            diagnosticLeaseReady.store(true,std::memory_order_release);
+        }
+        Log("HKX live stage 133: "+std::string(diagnosticLeaseReady.load(std::memory_order_acquire)?"OBSERVED":"SKIP")+
+            " bounded diagnostic ownership token available; not actual binding ownership");
         lease.reset();
         Log("HKX control stage 84 final: "+std::string(stableViews?"PASS":"INCONCLUSIVE")+
             " both stable views retained until suite retirement");
@@ -2744,7 +2776,17 @@ namespace {
                     " independent root motion samples="+std::to_string(retained->motionSamples.size())+
                     "; no object finishing");
                 if(rootOK&&retained->motionVirtuals[3]){
-                    SnapshotLoaderEntry(retained->motionVirtuals[3],"native extracted motion sampler full prefix");
+                    const auto sampler=retained->motionVirtuals[3];
+                    const bool samplerCode=sampler==base+0xc36b60&&ControlCodeMatches(sampler,209,0x9e1d1ce7u);
+                    Log("HKX live stage 129: "+std::string(samplerCode?"OBSERVED":"INCONCLUSIVE")+" exact sampler fingerprint; helper not verified");
+                    if(samplerCode){
+                        std::int32_t displacement=0;
+                        if(ReadValue(sampler+0xbc,displacement)){
+                            const auto helper=sampler+0xc0+static_cast<std::intptr_t>(displacement);
+                            if(ExecutableInModule(helper,exe))SnapshotLoaderEntry(helper,"native root motion rotation helper");
+                        }
+                    }
+                    SnapshotLoaderEntry(sampler,"native extracted motion sampler full prefix");
                     // Existing log captured only the first 0x400 bytes of the
                     // >0x800-byte delta routine. Do not execute the incomplete
                     // fingerprint; capture the next two bounded ranges.
@@ -2753,7 +2795,7 @@ namespace {
                         SnapshotLoaderEntry(retained->motionVirtuals[4]+0x800,"native extracted motion delta continuation 800");
                     }
                 }
-                Log("HKX live stages 121-123: SKIP native motion sampler/delta complete ABI audit pending");
+                Log("HKX live stages 130-131: SKIP helper execution and native delta ABI not yet verified");
             }
         }else Log("HKX live stage 103: SKIP no matching nonempty root motion object");
         retained->partial=partialSampler;retained->tracks=tracks;retained->floats=floatTracks;
@@ -3298,7 +3340,7 @@ namespace {
             } else {
                 Log("Native queue probe: no verified pending state; retained without retry");
                 StopProbeRetry();
-                {std::scoped_lock lock(lifecycleMutex);for(auto& ticket:lifecycleTickets)ticket={};}
+                {std::scoped_lock lock(lifecycleMutex);for(auto& ticket:lifecycleTickets)ticket={};diagnosticLeaseReady.store(false,std::memory_order_release);diagnosticLease.reset();}
             }
             return;
         }
@@ -3614,7 +3656,36 @@ namespace {
                         " unreadable="+std::to_string(unreadable)+" first="+std::to_string(first)+
                         " last="+std::to_string(last)+"; audit only, no overflow producer interception");
                     const auto producer=reinterpret_cast<std::uintptr_t>(original);
-                    const bool oarProducer=ExecutableInModule(producer,::GetModuleHandleW(L"OpenAnimationReplacer.dll"));
+                    const auto oarModule=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+                    std::uintptr_t resolved=producer;
+                    std::array<std::uintptr_t,8> visited{};
+                    unsigned hops=0;
+                    for(;hops<visited.size()&&resolved;++hops){
+                        if(ExecutableInModule(resolved,oarModule))break;
+                        if(std::find(visited.begin(),visited.begin()+hops,resolved)!=visited.begin()+hops)break;
+                        visited[hops]=resolved;
+                        MEMORY_BASIC_INFORMATION info{};
+                        if(!::VirtualQuery(reinterpret_cast<const void*>(resolved),&info,sizeof(info))||
+                            info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
+                            !(info.Protect&(PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY)))break;
+                        std::array<unsigned char,14> bytes{};
+                        if(!ReadValue(resolved,bytes))break;
+                        std::uintptr_t next=0;std::int32_t rel=0;
+                        if(bytes[0]==0xe9){std::memcpy(&rel,bytes.data()+1,4);next=resolved+5+static_cast<std::intptr_t>(rel);}
+                        else if(bytes[0]==0xff&&bytes[1]==0x25){std::memcpy(&rel,bytes.data()+2,4);ReadValue(resolved+6+static_cast<std::intptr_t>(rel),next);}
+                        else if(bytes[0]==0x48&&bytes[1]==0xb8&&bytes[10]==0xff&&bytes[11]==0xe0)std::memcpy(&next,bytes.data()+2,8);
+                        else if(bytes[0]==0x49&&bytes[1]==0xbb&&bytes[10]==0x41&&bytes[11]==0xff&&bytes[12]==0xe3)std::memcpy(&next,bytes.data()+2,8);
+                        Log("HKX producer trampoline hop="+std::to_string(hops)+" entry="+std::to_string(resolved)+" next="+std::to_string(next));
+                        if(!next||next==resolved)break;
+                        resolved=next;
+                    }
+                    const bool oarProducer=ExecutableInModule(resolved,oarModule);
+                    Log("HKX live stage 135: "+std::string(oarProducer?"PASS":"INCONCLUSIVE")+
+                        " producer resolved="+std::to_string(resolved)+" hops="+std::to_string(hops));
+                    if(oarProducer)Log("HKX live stage 136: OBSERVED OAR callback RVA="+
+                        std::to_string(resolved-reinterpret_cast<std::uintptr_t>(oarModule))+
+                        "; inner append/rejection path not intercepted");
+                    else Log("HKX live stage 136: SKIP producer target unresolved");
                     Log("HKX live stage 128: "+std::string(oarProducer?"OBSERVED":"INCONCLUSIVE")+
                         " OAR producer chain entry="+std::to_string(producer)+
                         " registered delta="+std::to_string(count-before)+

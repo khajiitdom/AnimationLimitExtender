@@ -181,3 +181,6 @@ Prioritize absent root-motion HKX in bounded 24-candidate preflight, retain ordi
 
 ## v0.9.4
 Add bounded, read-only deactivation observer over Injector's verified slot-7 signature at DataLoaded. Preserve later HipGuard hook, record numeric callback pairing with a fixed 48-ticket table, clear on pre-load. No locks held across native calls. Test private binding lease after view and registry retirement. Capture additional root-motion sampler/delta code ranges; execution and native annotation output remain gated. Audit OAR producer entry, not rejected-name interception. No live graph publication or cap increase. Build/runtime pending.
+
+## v0.9.5
+Resolve bounded producer jump stubs before reporting OAR ownership. Verify observed 209-byte root motion sampler fingerprint and capture its direct rotation helper. Native motion/delta/annotation output calls remain gated. Attach a diagnostic shared ownership token (not actual binding) to up to 48 later activation tickets, release after chained deactivation and clear on pre-load. No live extended registration or playback. Build/runtime pending.
