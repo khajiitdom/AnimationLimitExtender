@@ -64,7 +64,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.1 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.2 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -4035,6 +4035,165 @@ namespace {
             (m.Protect & (PAGE_EXECUTE|PAGE_EXECUTE_READ|PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY));
     }
 
+    // Opt-in observer for the exact supplied OAR binary. The two callers
+    // pass MSVC string_view indirectly (pointer, length). The error logger
+    // returns its first argument in RAX. Preserve both original call ABIs.
+    using OarAddFn=std::uint16_t(*)(void*,const void*,const void*);
+    using OarErrorFn=void*(*)(void*,const void*,const void*);
+    OarAddFn oarAddOriginal=nullptr;
+    OarErrorFn oarErrorOriginal=nullptr;
+    std::uintptr_t oarOverflowBase=0;
+    struct OarAttempt {
+        void* project;
+        const void* view;
+        OarAttempt* previous;
+    };
+    thread_local OarAttempt* oarAttempt=nullptr;
+    std::uint16_t ObserveOarAdd(void* project,const void* view,const void* hash){
+        OarAttempt frame{project,view,oarAttempt};
+        struct Scope {
+            OarAttempt* previous;
+            ~Scope(){oarAttempt=previous;}
+        } scope{oarAttempt};
+        oarAttempt=&frame;
+        return oarAddOriginal(project,view,hash);
+    }
+    void* ObserveOarLimitError(void* result,const void* message,const void* location){
+        try {
+            // Only the exact error-branch call site is redirected here.
+            // Do not classify a duplicate or an unmatched disk path as rejection.
+            struct View { std::uintptr_t data; std::size_t length; } view{};
+            std::uintptr_t strings=0;
+            std::int32_t count=0;
+            std::uint16_t limit=0;
+            const auto* attempt=oarAttempt;
+            bool verified=attempt&&attempt->project&&attempt->view&&
+                ReadValue(reinterpret_cast<std::uintptr_t>(attempt->view),view)&&
+                view.data&&view.length>0&&view.length<=4096&&
+                ReadValue(reinterpret_cast<std::uintptr_t>(attempt->project)+0x98,strings)&&strings&&
+                ReadValue(strings+0x38,count)&&
+                ReadValue(oarOverflowBase+0x2ad1e8,limit)&&limit>0&&
+                count>=limit&&count<=65534;
+            std::string path;
+            if(verified){
+                path.resize(view.length);
+                SIZE_T got=0;
+                verified=::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(view.data),
+                    path.data(),path.size(),&got)&&got==path.size()&&
+                    path.find(char{0})==std::string::npos&&path.find(char{10})==std::string::npos&&
+                    path.find(char{13})==std::string::npos;
+            }
+            Log("HKX live stage 162: "+std::string(verified?"PASS":"INCONCLUSIVE")+
+                " actual OAR limit error path; count="+std::to_string(count)+
+                " limit="+std::to_string(limit)+(verified?" path="+path:"; path unavailable"));
+            if(verified){
+                // A snapshot match is evidence only, not a native registration.
+                std::shared_ptr<const ProducerCatalog> catalog;
+                {std::scoped_lock lock(producerMutex);catalog=producerCatalog;}
+                const auto key=NormalizeProducerPath(path);
+                // Catalog currently has no proven project identity. Never
+                // correlate an arbitrary OAR project against a global snapshot.
+                Log("HKX live stage 163: OBSERVED rejection path key="+key+
+                    "; project-scoped ID assignment pending");
+            }
+        }catch(...){}
+        return oarErrorOriginal(result,message,location);
+    }
+    // Prepare rel32 relay targets in a dedicated page near OAR, rather than
+    // using the Skyrim.exe trampoline (which can be outside rel32 reach).
+    // Initialization only, opt-in; no hooks installed on mismatch.
+    void InstallOarOverflowObserver(){
+        static bool attempted=false;
+        if(attempted||!nativeEnabled)return;
+        attempted=true;
+        const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        if(::GetPrivateProfileIntW(L"Experimental",L"EnableOarOverflowObserver",0,ini.c_str())!=1){
+            Log("OAR overflow observer: disabled (opt-in)");return;
+        }
+        const auto mod=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+        if(!mod){Log("OAR overflow observer: module absent");return;}
+        const auto base=reinterpret_cast<std::uintptr_t>(mod);
+        struct Site {std::uintptr_t rva;std::array<unsigned char,5> bytes;std::uintptr_t target;};
+        const std::array<Site,3> sites{{
+            {0x12c755,{0xe8,0xc6,0x92,0x00,0x00},reinterpret_cast<std::uintptr_t>(&ObserveOarAdd)},
+            {0x12c900,{0xe8,0x1b,0x91,0x00,0x00},reinterpret_cast<std::uintptr_t>(&ObserveOarAdd)},
+            {0x135f61,{0xe8,0x9a,0x46,0xff,0xff},reinterpret_cast<std::uintptr_t>(&ObserveOarLimitError)}
+        }};
+        constexpr std::array<unsigned char,14> compare{
+            0x66,0x44,0x3b,0x35,0xb5,0x75,0x17,0x00,0x0f,0x83,0xe5,0x02,0x00,0x00};
+        constexpr std::array<unsigned char,12> entry{
+            0x48,0x89,0x5c,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+        constexpr std::array<unsigned char,12> logger{
+            0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48};
+        auto match=[&](std::uintptr_t rva,const auto& expected){
+            std::remove_cvref_t<decltype(expected)> actual{};
+            return ExecutableInModule(base+rva,mod)&&
+                ExecutableInModule(base+rva+expected.size()-1,mod)&&
+                ReadValue(base+rva,actual)&&actual==expected;
+        };
+        if(!match(0x135c2b,compare)||!match(0x135a20,entry)||!match(0x12a600,logger)){
+            Log("OAR overflow observer: function fingerprint mismatch");return;
+        }
+        for(const auto& site:sites)if(!match(site.rva,site.bytes)){
+            Log("OAR overflow observer: callsite fingerprint mismatch");return;
+        }
+        DWORD64 image=0;
+        const auto fn=::RtlLookupFunctionEntry(base+0x135a20,&image,nullptr);
+        if(!fn||image!=base||fn->BeginAddress!=0x135a20||fn->EndAddress!=0x135f6c){
+            Log("OAR overflow observer: unwind mismatch");return;
+        }
+        SYSTEM_INFO sys{};
+        ::GetSystemInfo(&sys);
+        const auto gran=static_cast<std::uintptr_t>(sys.dwAllocationGranularity);
+        if(!gran)return;
+        const auto aligned=base-base%gran;
+        void* mem=nullptr;
+        // Search a bounded 64 MiB window; allocation failure is nonfatal.
+        for(std::uintptr_t delta=gran;delta<=0x4000000&&!mem;delta+=gran){
+            for(const auto hint:{aligned+delta,aligned>delta?aligned-delta:std::uintptr_t{0}}){
+                if(!hint)continue;
+                mem=::VirtualAlloc(reinterpret_cast<void*>(hint),sys.dwPageSize,
+                    MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+                if(mem)break;
+            }
+        }
+        if(!mem){Log("OAR overflow observer: near relay allocation unavailable");return;}
+        const auto relay=reinterpret_cast<std::uintptr_t>(mem);
+        std::array<std::array<unsigned char,5>,3> patches{};
+        for(std::size_t i=0;i<sites.size();++i){
+            const auto slot=relay+16*i;
+            const auto disp=static_cast<std::int64_t>(slot)-static_cast<std::int64_t>(base+sites[i].rva+5);
+            if(disp<INT32_MIN||disp>INT32_MAX){
+                ::VirtualFree(mem,0,MEM_RELEASE);return;
+            }
+            std::array<unsigned char,14> stub{0xff,0x25,0,0,0,0};
+            std::memcpy(stub.data()+6,&sites[i].target,8);
+            std::memcpy(reinterpret_cast<void*>(slot),stub.data(),stub.size());
+            patches[i][0]=0xe8;
+            const auto d=static_cast<std::int32_t>(disp);
+            std::memcpy(patches[i].data()+1,&d,4);
+        }
+        DWORD previous=0;
+        if(!::VirtualProtect(mem,sys.dwPageSize,PAGE_EXECUTE_READ,&previous)||
+            !::FlushInstructionCache(::GetCurrentProcess(),mem,sys.dwPageSize)){
+            ::VirtualFree(mem,0,MEM_RELEASE);return;
+        }
+        for(const auto& site:sites)if(!match(site.rva,site.bytes)){
+            ::VirtualFree(mem,0,MEM_RELEASE);return;
+        }
+        oarAddOriginal=reinterpret_cast<OarAddFn>(base+0x135a20);
+        oarErrorOriginal=reinterpret_cast<OarErrorFn>(base+0x12a600);
+        oarOverflowBase=base;
+        // SKSE PostPostLoad initialization only. No live unpatching or
+        // branch bypass; retain relay for process lifetime.
+        for(std::size_t i=0;i<sites.size();++i){
+            const auto address=base+sites[i].rva;
+            REL::safe_write(address,patches[i].data(),patches[i].size());
+            ::FlushInstructionCache(::GetCurrentProcess(),reinterpret_cast<void*>(address),5);
+        }
+        Log("OAR overflow observer: installed 3 exact callsites; original error behavior preserved");
+    }
+
     void InstallRegistrationProbe() {
         if (!nativeEnabled || priorRegistration.load(std::memory_order_acquire)) return;
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
@@ -4084,7 +4243,7 @@ namespace {
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
-            if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
+            if (msg->type == SKSE::MessagingInterface::kPostPostLoad) { InstallRegistrationProbe(); InstallOarOverflowObserver(); }
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
