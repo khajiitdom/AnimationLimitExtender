@@ -172,3 +172,6 @@ Correct exact full sampler/bridge lengths, include RET in full wrapper compariso
 
 ## v0.9.0
 Correct full bridge fingerprint length using byte count, log individual gate results. Resolve lifecycle module owners and bounded trampoline targets; inspect existing native control header during bounded activation samples. Compare annotation records with serialized time/string metadata, inspect nonempty extracted motion virtual candidates if available. No annotation dispatch or root-motion execution, no new hooks, no live binding publication. Stage 104 remains blocked pending genuine lifetime and producer registration. Build/runtime pending.
+
+## v0.9.2
+Own annotation records, compare exact native annotation count leaf across four time windows after native unload using validated private array data. Compare and reconstruct independent root-motion sample storage from observed native layout; root motion execution and delta still gated pending helper verification. Expand private virtual table storage without installing unknown entries. Inspect HipGuard 0.7.12 binary wrappers and saved original chain pointers from user-supplied DLL evidence; no modifications to HipGuard, Injector or OAR. Native clip ownership transfer and graph publication remain blocked. Build/runtime pending.
