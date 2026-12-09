@@ -184,3 +184,6 @@ Add bounded, read-only deactivation observer over Injector's verified slot-7 sig
 
 ## v0.9.5
 Resolve bounded producer jump stubs before reporting OAR ownership. Verify observed 209-byte root motion sampler fingerprint and capture its direct rotation helper. Native motion/delta/annotation output calls remain gated. Attach a diagnostic shared ownership token (not actual binding) to up to 48 later activation tickets, release after chained deactivation and clear on pre-load. No live extended registration or playback. Build/runtime pending.
+
+## v0.9.6
+Persist a private 32-bit name catalog and deduplicate loose OAR/DAR replacement paths against registered names. Unmatched assets are not proven overflow rejections. Capture actual OAR callback bytes for offline analysis. Hold actual private independent payload shared handles in bounded diagnostic lifecycle tickets (never native binding pointers). Capture transitive rotation helper candidates; native calls remain gated. No native registration or live playback. Build/runtime pending.
