@@ -25,6 +25,7 @@
 #include "PackfileView.h"
 #include "SplineValidation.h"
 #include "IndependentRegistry.h"
+#include "AdditionalIds.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -45,7 +46,7 @@
 
 namespace fs = std::filesystem;
 namespace {
-    constexpr std::uint32_t kResearchTarget = 200000;
+    constexpr std::uint32_t kResearchTarget = ale::AdditionalIds::defaultCapacity;
     bool nativeEnabled = false;
     std::ofstream primaryLog;
     std::ofstream secondaryLog;
@@ -63,8 +64,8 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.9 - experimental activation observer");
-        Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
+        Log("AnimationLimitExtender 0.10.0 - experimental activation observer");
+        Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
         if (primary) Log("Primary path: " + (*primary / "AnimationLimitExtender.log").string());
@@ -108,6 +109,7 @@ namespace {
         std::map<std::string,std::uint32_t> ids;
         std::size_t nativeCount=0;
         std::vector<fs::path> loosePaths;
+        ale::AdditionalIds::Id capacity=ale::AdditionalIds::defaultCapacity;
     };
     std::mutex producerMutex;
     std::shared_ptr<const ProducerCatalog> producerCatalog;
@@ -122,9 +124,9 @@ namespace {
     void PublishProducerCatalog(std::vector<std::string> names){
         auto catalog=std::make_shared<ProducerCatalog>();
         catalog->names=std::move(names);catalog->nativeCount=catalog->names.size();
-        constexpr std::uint32_t first=65536;
-        for(std::size_t i=0;i<catalog->names.size();++i)
-            catalog->ids.try_emplace(NormalizeProducerPath(catalog->names[i]),first+static_cast<std::uint32_t>(i));
+        if(catalog->nativeCount>65534)return;
+        for(std::size_t i=0;i<catalog->nativeCount;++i)
+            catalog->ids.try_emplace(NormalizeProducerPath(catalog->names[i]),static_cast<std::uint32_t>(i));
         // Inventory loose replacement assets, not proven overflow rejections.
         const fs::path root="Data/Meshes/Actors/Character";
         std::error_code ec;
@@ -145,7 +147,7 @@ namespace {
             if(!path.ends_with(".hkx")||(!path.starts_with(R"(animations\openanimationreplacer\)")&&
                 !path.starts_with(R"(animations\dynamicanimationreplacer\)")))continue;
             if(!catalog->ids.contains(path))unmatched.emplace_back(std::move(path),it->path());
-            if(unmatched.size()>=200000)break;
+            // No 200K early cutoff: count unique additional paths after deduplication.
         }
         std::sort(unmatched.begin(),unmatched.end(),[](const auto& a,const auto& b){return a.first<b.first;});
         unmatched.erase(std::unique(unmatched.begin(),unmatched.end(),[](const auto& a,const auto& b){return a.first==b.first;}),unmatched.end());
@@ -154,9 +156,9 @@ namespace {
             " filesystem error="+std::to_string(ec.value())+"; UTF-8 keys, wide paths retained");
         const auto nativeUnique=catalog->ids.size();
         for(auto& [path,widePath]:unmatched){
-            if(catalog->names.size()>=1000000-first)break;
-            const auto id=first+static_cast<std::uint32_t>(catalog->names.size());
-            if(catalog->ids.try_emplace(path,id).second){
+            const auto id=ale::AdditionalIds::fromOrdinal(catalog->loosePaths.size(),catalog->capacity);
+            if(!id)break;
+            if(catalog->ids.try_emplace(path,*id).second){
                 catalog->names.push_back(std::move(path));
                 catalog->loosePaths.push_back(std::move(widePath));
             }
@@ -164,8 +166,13 @@ namespace {
         const auto additional=catalog->names.size()-catalog->nativeCount;
         bool valid=catalog->loosePaths.size()==additional;
         for(const auto& [name,id]:catalog->ids){
-            if(id<first||id-first>=catalog->names.size()||
-                NormalizeProducerPath(catalog->names[id-first])!=name){valid=false;break;}
+            std::size_t pos=id;
+            if(id>=ale::AdditionalIds::first){
+                const auto ordinal=ale::AdditionalIds::ordinal(id,catalog->capacity);
+                if(!ordinal||*ordinal>=additional){valid=false;break;}
+                pos=catalog->nativeCount+*ordinal;
+            }else if(id>=catalog->nativeCount){valid=false;break;}
+            if(pos>=catalog->names.size()||NormalizeProducerPath(catalog->names[pos])!=name){valid=false;break;}
         }
         if(!valid){Log("HKX live stage 140: INCONCLUSIVE catalog validation failed");return;}
         {std::scoped_lock lock(producerMutex);producerCatalog=catalog;}
@@ -177,7 +184,11 @@ namespace {
         Log("HKX live stage 146: PASS immutable catalog published");
         Log("HKX live stage 147: "+std::string(additional?"PASS":"SKIP")+
             " unmatched path IDs="+std::to_string(additional)+"; not verified OAR rejection");
-        if(additional)Log("HKX producer first unmatched ID="+std::to_string(first+catalog->nativeCount)+
+        Log("ALE additional namespace: capacity="+std::to_string(catalog->capacity)+
+            " assigned="+std::to_string(additional)+" native entries excluded="+std::to_string(catalog->nativeCount)+
+            " unique unmatched candidates="+std::to_string(unmatched.size())+
+            "; inventory only, not playable");
+        if(additional)Log("HKX producer first unmatched ID="+std::to_string(ale::AdditionalIds::first)+
             " path="+catalog->names[catalog->nativeCount]);
     }
     std::atomic<int> verifiedProbeIndex{-1};
@@ -1645,7 +1656,7 @@ namespace {
         std::string name;
     };
     constexpr std::uint64_t independentGeneration=1;
-    ale::IndependentRegistry<IndependentPayload> independentRegistry(independentGeneration,1000000);
+    ale::IndependentRegistry<IndependentPayload> independentRegistry(independentGeneration,ale::AdditionalIds::defaultEnd);
     std::uint32_t IndependentProbeID(){return activeLiveProbe==0?65536u:999999u;}
     std::uint64_t PayloadDigest(const std::vector<unsigned char>& bytes) {
         std::uint64_t h=14695981039346656037ULL;
@@ -3263,7 +3274,9 @@ namespace {
                 const auto pack=ale::RelocatePack(bytes,parsed);
                 if(!pack.linked||(pack.type!=3&&pack.type!=5)||!pack.tracks||pack.tracks>4096||pack.floatTracks>4096)continue;
                 const auto pos=catalog->nativeCount+i;
-                const auto id=65536u+static_cast<std::uint32_t>(pos);
+                const auto logical=ale::AdditionalIds::fromOrdinal(i,catalog->capacity);
+                if(!logical)continue;
+                const auto id=*logical;
                 const auto found=catalog->ids.find(catalog->names[pos]);
                 const bool matches=found!=catalog->ids.end()&&found->second==id;
                 Log("HKX live stage 150: "+std::string(matches?"PASS":"INCONCLUSIVE")+

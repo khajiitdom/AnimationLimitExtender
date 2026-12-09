@@ -196,3 +196,6 @@ Capture the verified OAR internal producer x64 unwind range (bounded to 64 KiB),
 
 ## v0.9.9
 Read-only capture of four instruction-boundary OAR callees from v0.9.8 offline disassembly, with exact call fingerprints, target checks and a combined 64 KiB unwind capture budget. A 16-bit argument was observed, but its semantics remain unverified. No overflow patch or native publication. Build/runtime pending.
+
+## v0.10.0
+Separate observed native indices from additional logical IDs in the producer catalog. Default additional inventory budget is 1,000,000 (65536 through 1065535 inclusive), independent of native counts; remove the old 200,000 scan cutoff. Add checked ordinal conversion and standalone boundary/ownership tests. The arithmetic supports larger explicit capacities; runtime inventory still uses the default research budget. Existing shadow-table diagnostic tests are unchanged. Unmatched paths are not confirmed overflow rejections, and native publication remains blocked. No playback or compatibility guarantee. Build/runtime pending.
