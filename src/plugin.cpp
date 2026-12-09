@@ -64,7 +64,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.0 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.1 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3252,6 +3252,15 @@ namespace {
         return pack.linked&&(pack.type==3||pack.type==5)&&pack.tracks>0&&
             pack.tracks<=4096&&pack.floatTracks<=4096;
     }
+    // Separate from the synthetic independent control suite: its registry
+    // retires after testing. This registry owns only non-executable pack data.
+    struct CatalogPayload {
+        std::shared_ptr<const ProducerCatalog> catalog;
+        std::uint32_t id=0;
+        ale::PackRelocated pack;
+    };
+    std::mutex catalogPayloadMutex;
+    std::shared_ptr<const CatalogPayload> catalogPayload;
     void ProbeCatalogAsset(){
         static std::atomic<bool> attempted{false};
         std::shared_ptr<const ProducerCatalog> catalog;
@@ -3271,7 +3280,7 @@ namespace {
                 if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))continue;
                 const auto parsed=ale::InspectPack(bytes,true);
                 if(!parsed.fixups)continue;
-                const auto pack=ale::RelocatePack(bytes,parsed);
+                auto pack=ale::RelocatePack(bytes,parsed);
                 if(!pack.linked||(pack.type!=3&&pack.type!=5)||!pack.tracks||pack.tracks>4096||pack.floatTracks>4096)continue;
                 const auto pos=catalog->nativeCount+i;
                 const auto logical=ale::AdditionalIds::fromOrdinal(i,catalog->capacity);
@@ -3283,6 +3292,45 @@ namespace {
                     " catalog ID="+std::to_string(id)+" tracks="+std::to_string(pack.tracks)+
                     " bytes="+std::to_string(pack.bytes.size())+" path="+catalog->names[pos]+
                     "; independent file reconstruction only, no native slot");
+                if(!matches)continue;
+                auto payload=std::make_shared<CatalogPayload>();
+                payload->catalog=catalog;
+                payload->id=id;
+                payload->pack=std::move(pack);
+                // Move-only PackRelocated preserves the vector allocation and
+                // its internal fixups. Verify each pointer after the move.
+                bool links=true;
+                for(const auto& [from,to]:payload->pack.edges){
+                    std::uintptr_t ptr=0;
+                    if(from>payload->pack.bytes.size()||
+                        payload->pack.bytes.size()-from<sizeof(ptr)||
+                        to>=payload->pack.bytes.size()){links=false;break;}
+                    std::memcpy(&ptr,payload->pack.bytes.data()+from,sizeof(ptr));
+                    if(ptr!=reinterpret_cast<std::uintptr_t>(payload->pack.bytes.data()+to)){links=false;break;}
+                }
+                if(!links)continue;
+                {
+                    std::scoped_lock lock(producerMutex,catalogPayloadMutex);
+                    if(producerCatalog!=catalog)return;
+                    catalogPayload=payload;
+                }
+                std::shared_ptr<const CatalogPayload> acquired;
+                {
+                    std::scoped_lock lock(producerMutex,catalogPayloadMutex);
+                    if(producerCatalog==catalog&&catalogPayload&&
+                        catalogPayload->catalog==catalog&&catalogPayload->id==id)
+                        acquired=catalogPayload;
+                }
+                Log("HKX live stage 159: "+std::string(acquired==payload?"PASS":"INCONCLUSIVE")+
+                    " catalog ID resolved to retained independent pack; private data only");
+                {
+                    std::scoped_lock lock(catalogPayloadMutex);
+                    if(catalogPayload==payload)catalogPayload.reset();
+                }
+                const bool lease=acquired&&acquired->id==id&&
+                    acquired->pack.linked&&!acquired->pack.bytes.empty();
+                Log("HKX live stage 160: "+std::string(lease?"PASS":"INCONCLUSIVE")+
+                    " retained pack lease survives cache removal; no engine ownership");
                 Log("HKX live stage 151: SKIP unmatched payload not yet published to native control");
                 return;
             }catch(const std::exception& ex){Log(std::string("HKX catalog asset exception: ")+ex.what());}
@@ -3934,7 +3982,37 @@ namespace {
                             Log("HKX live stage 158: SKIP no proven overflow semantics or native publication");
                         }else Log("HKX live stage 148: SKIP callback call fingerprint mismatch");
                     }
-                    Log("HKX live stage 149: SKIP overflow rejection branch not verified");
+                    // Source-correlated offline mapping for the supplied OAR DLL.
+                    // Verify the entire compare/branch and error string reference,
+                    // but never patch the limit or infer that a rejection occurred.
+                    bool limitSite=false;
+                    if(oarModule){
+                        const auto base=reinterpret_cast<std::uintptr_t>(oarModule);
+                        constexpr std::array<unsigned char,14> expected{
+                            0x66,0x44,0x3b,0x35,0xb5,0x75,0x17,0x00,
+                            0x0f,0x83,0xe5,0x02,0x00,0x00};
+                        constexpr std::array<unsigned char,7> expectedError{
+                            0x48,0x8d,0x05,0x17,0xe5,0x0f,0x00};
+                        std::array<unsigned char,14> actual{};
+                        std::array<unsigned char,7> error{};
+                        std::array<char,36> message{};
+                        const auto site=base+0x135c2b;
+                        const auto errorSite=base+0x135f42;
+                        constexpr char expectedMessage[]="array filled to the max! not adding";
+                        limitSite=ExecutableInModule(site,oarModule)&&
+                            ExecutableInModule(site+expected.size()-1,oarModule)&&
+                            ExecutableInModule(errorSite,oarModule)&&
+                            ReadValue(site,actual)&&actual==expected&&
+                            ReadValue(errorSite,error)&&error==expectedError&&
+                            ReadValue(base+0x234460,message)&&
+                            std::memcmp(message.data(),expectedMessage,sizeof(expectedMessage))==0;
+                        std::uint16_t configured=0;
+                        if(limitSite&&ReadValue(base+0x2ad1e8,configured))
+                            Log("OAR source-correlated configured limit="+std::to_string(configured));
+                    }
+                    Log("HKX live stage 161: "+std::string(limitSite?"PASS":"INCONCLUSIVE")+
+                        " source-correlated OAR limit compare/branch fingerprint; read-only");
+                    Log("HKX live stage 149: SKIP actual overflow rejection event not observed");
                     Log("HKX live stage 128: "+std::string(oarProducer?"OBSERVED":"INCONCLUSIVE")+
                         " OAR producer chain entry="+std::to_string(producer)+
                         " registered delta="+std::to_string(count-before)+

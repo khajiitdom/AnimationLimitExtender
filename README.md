@@ -199,3 +199,6 @@ Read-only capture of four instruction-boundary OAR callees from v0.9.8 offline d
 
 ## v0.10.0
 Separate observed native indices from additional logical IDs in the producer catalog. Default additional inventory budget is 1,000,000 (65536 through 1065535 inclusive), independent of native counts; remove the old 200,000 scan cutoff. Add checked ordinal conversion and standalone boundary/ownership tests. The arithmetic supports larger explicit capacities; runtime inventory still uses the default research budget. Existing shadow-table diagnostic tests are unchanged. Unmatched paths are not confirmed overflow rejections, and native publication remains blocked. No playback or compatibility guarantee. Build/runtime pending.
+
+## v0.10.1
+Source-correlated static analysis of the supplied OAR binary: TryAddAnimationToAnimationBundleNames limit comparison RVA 0x135c2b, jae at 0x135c33, error path 0x135f1e, error string RVA 0x234460, configured limit RVA 0x2ad1e8. Read-only runtime fingerprint checks, no branch modification. Catalog asset now resolves to a bounded private move-only relocated pack lease, separate from synthetic probes; the lease is checked after cache removal. No native publication, actual rejection capture or playback. Existing hook chain unchanged. Build/runtime pending.
