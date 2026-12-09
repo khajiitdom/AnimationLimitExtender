@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.6 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.7 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -107,6 +107,7 @@ namespace {
         std::vector<std::string> names;
         std::map<std::string,std::uint32_t> ids;
         std::size_t nativeCount=0;
+        std::vector<fs::path> loosePaths;
     };
     std::mutex producerMutex;
     std::shared_ptr<const ProducerCatalog> producerCatalog;
@@ -127,27 +128,41 @@ namespace {
         // Inventory loose replacement assets, not proven overflow rejections.
         const fs::path root="Data/Meshes/Actors/Character";
         std::error_code ec;
-        std::vector<std::string> unmatched;
+        std::vector<std::pair<std::string,fs::path>> unmatched;
+        unsigned conversionErrors=0;
+        std::size_t scanned=0;
         for(fs::recursive_directory_iterator it(root,fs::directory_options::skip_permission_denied,ec),end;
             it!=end&&!ec;it.increment(ec)){
             std::error_code status;
             if(!it->is_regular_file(status))continue;
-            auto path=NormalizeProducerPath(it->path().lexically_relative(root).string());
+            ++scanned;
+            std::string path;
+            try{
+                // UTF-8 conversion instead of the Windows narrow codepage.
+                const auto u8=it->path().lexically_relative(root).u8string();
+                path=NormalizeProducerPath(std::string(u8.begin(),u8.end()));
+            }catch(const std::exception&){++conversionErrors;continue;}
             if(!path.ends_with(".hkx")||(!path.starts_with(R"(animations\openanimationreplacer\)")&&
                 !path.starts_with(R"(animations\dynamicanimationreplacer\)")))continue;
-            if(!catalog->ids.contains(path))unmatched.push_back(std::move(path));
+            if(!catalog->ids.contains(path))unmatched.emplace_back(std::move(path),it->path());
             if(unmatched.size()>=200000)break;
         }
-        std::sort(unmatched.begin(),unmatched.end());
-        unmatched.erase(std::unique(unmatched.begin(),unmatched.end()),unmatched.end());
+        std::sort(unmatched.begin(),unmatched.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+        unmatched.erase(std::unique(unmatched.begin(),unmatched.end(),[](const auto& a,const auto& b){return a.first==b.first;}),unmatched.end());
+        Log("HKX live stage 145: "+std::string(!ec&&!conversionErrors?"PASS":"OBSERVED")+
+            " scanned="+std::to_string(scanned)+" conversion errors="+std::to_string(conversionErrors)+
+            " filesystem error="+std::to_string(ec.value())+"; UTF-8 keys, wide paths retained");
         const auto nativeUnique=catalog->ids.size();
-        for(auto& path:unmatched){
+        for(auto& [path,widePath]:unmatched){
             if(catalog->names.size()>=1000000-first)break;
             const auto id=first+static_cast<std::uint32_t>(catalog->names.size());
-            if(catalog->ids.try_emplace(path,id).second)catalog->names.push_back(std::move(path));
+            if(catalog->ids.try_emplace(path,id).second){
+                catalog->names.push_back(std::move(path));
+                catalog->loosePaths.push_back(std::move(widePath));
+            }
         }
         const auto additional=catalog->names.size()-catalog->nativeCount;
-        bool valid=true;
+        bool valid=catalog->loosePaths.size()==additional;
         for(const auto& [name,id]:catalog->ids){
             if(id<first||id-first>=catalog->names.size()||
                 NormalizeProducerPath(catalog->names[id-first])!=name){valid=false;break;}
@@ -159,6 +174,9 @@ namespace {
             " total="+std::to_string(catalog->names.size())+"; no native registration");
         Log("HKX live stage 139: "+std::string(additional?"OBSERVED":"SKIP")+
             " unmatched replacement assets; not confirmed overflow rejects; scan error="+std::to_string(ec.value()));
+        Log("HKX live stage 146: PASS immutable catalog published");
+        Log("HKX live stage 147: "+std::string(additional?"PASS":"SKIP")+
+            " unmatched path IDs="+std::to_string(additional)+"; not verified OAR rejection");
         if(additional)Log("HKX producer first unmatched ID="+std::to_string(first+catalog->nativeCount)+
             " path="+catalog->names[catalog->nativeCount]);
     }
@@ -2041,7 +2059,7 @@ namespace {
         Log("HKX live stage 119: "+std::string(ownedAfterRetire?"PASS":"INCONCLUSIVE")+
             " independent payload ownership only; no native graph ownership transfer");
         Log("HKX live stage 111: SKIP native clip ownership transfer not proven; private control destruction only");
-        Log("HKX live stage 144: SKIP live publication blocked; producer overflow, full virtual ABI and native ownership not proven");
+        Log("HKX live stage 152: SKIP live publication blocked; producer overflow, full virtual ABI and native ownership not proven");
         Log("HKX live stage 104: SKIP publication blocked; full sampling="+
             std::to_string(multiFramePassed[0]&&multiFramePassed[1])+
             " real clip lifetime, root motion, event dispatch and producer registration not proven");
@@ -3223,8 +3241,44 @@ namespace {
         return pack.linked&&(pack.type==3||pack.type==5)&&pack.tracks>0&&
             pack.tracks<=4096&&pack.floatTracks<=4096;
     }
+    void ProbeCatalogAsset(){
+        static std::atomic<bool> attempted{false};
+        std::shared_ptr<const ProducerCatalog> catalog;
+        {std::scoped_lock lock(producerMutex);catalog=producerCatalog;}
+        if(!catalog||catalog->loosePaths.empty()||attempted.exchange(true))return;
+        // Read using the retained Windows wide path, never the normalized
+        // UTF-8 key as a filesystem path. No native Queue or slot required.
+        unsigned attempts=0;
+        for(std::size_t i=0;i<catalog->loosePaths.size()&&attempts<24;++i,++attempts){
+            try{
+                std::ifstream file(catalog->loosePaths[i],std::ios::binary|std::ios::ate);
+                if(!file)continue;
+                const auto size=file.tellg();
+                if(size<64||size>4*1024*1024)continue;
+                std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+                file.seekg(0);
+                if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))continue;
+                const auto parsed=ale::InspectPack(bytes,true);
+                if(!parsed.fixups)continue;
+                const auto pack=ale::RelocatePack(bytes,parsed);
+                if(!pack.linked||(pack.type!=3&&pack.type!=5)||!pack.tracks||pack.tracks>4096||pack.floatTracks>4096)continue;
+                const auto pos=catalog->nativeCount+i;
+                const auto id=65536u+static_cast<std::uint32_t>(pos);
+                const auto found=catalog->ids.find(catalog->names[pos]);
+                const bool matches=found!=catalog->ids.end()&&found->second==id;
+                Log("HKX live stage 150: "+std::string(matches?"PASS":"INCONCLUSIVE")+
+                    " catalog ID="+std::to_string(id)+" tracks="+std::to_string(pack.tracks)+
+                    " bytes="+std::to_string(pack.bytes.size())+" path="+catalog->names[pos]+
+                    "; independent file reconstruction only, no native slot");
+                Log("HKX live stage 151: SKIP unmatched payload not yet published to native control");
+                return;
+            }catch(const std::exception& ex){Log(std::string("HKX catalog asset exception: ")+ex.what());}
+        }
+        Log("HKX live stage 150: INCONCLUSIVE no supported asset in bounded 24-candidate scan");
+    }
     void TryProbeLoad(bool usePandora) {
         if (!nativeEnabled) return;
+        try{ProbeCatalogAsset();}catch(...){} 
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",1,ini.c_str())!=1) return;
         if (!previousActivate.load(std::memory_order_acquire)) return;
@@ -3725,7 +3779,9 @@ namespace {
                         " producer catalog native names="+std::to_string(catalog.size())+
                         " unreadable="+std::to_string(unreadable)+" first="+std::to_string(first)+
                         " last="+std::to_string(last)+"; audit only, no overflow producer interception");
-                    if(catalogOK)try{PublishProducerCatalog(std::move(catalog));}catch(...){Log("HKX live stage 140: INCONCLUSIVE catalog exception");}
+                    if(catalogOK)try{PublishProducerCatalog(std::move(catalog));}
+                    catch(const std::exception& ex){Log(std::string("HKX live stage 146: INCONCLUSIVE catalog exception: ")+ex.what());}
+                    catch(...){Log("HKX live stage 146: INCONCLUSIVE unknown catalog exception");}
                     const auto producer=reinterpret_cast<std::uintptr_t>(original);
                     const auto oarModule=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
                     std::uintptr_t resolved=producer;
@@ -3768,7 +3824,23 @@ namespace {
                             Log(line.str());
                         }
                     }
-                    Log("HKX live stage 138: SKIP exact overflow rejection branch not yet identified");
+                    if(oarProducer&&resolved-reinterpret_cast<std::uintptr_t>(oarModule)==0x93510){
+                        constexpr std::array<unsigned char,5> expected{0xe8,0x14,0x42,0x04,0x00};
+                        std::array<unsigned char,5> actual{};
+                        if(ReadValue(resolved+0x77,actual)&&actual==expected){
+                            const auto internal=resolved+0x7c+0x44214;
+                            Log("HKX live stage 148: OBSERVED direct producer candidate RVA="+
+                                std::to_string(internal-reinterpret_cast<std::uintptr_t>(oarModule)));
+                            for(std::size_t off=0;off<0x800;off+=16){
+                                std::array<unsigned char,16> bytes{};
+                                if(!ExecutableInModule(internal+off,oarModule)||!ExecutableInModule(internal+off+15,oarModule)||!ReadValue(internal+off,bytes))break;
+                                std::ostringstream line;line<<"OAR internal +"<<std::hex<<std::setw(4)<<std::setfill('0')<<off<<":";
+                                for(auto byte:bytes)line<<" "<<std::setw(2)<<static_cast<unsigned>(byte);
+                                Log(line.str());
+                            }
+                        }else Log("HKX live stage 148: SKIP callback call fingerprint mismatch");
+                    }
+                    Log("HKX live stage 149: SKIP overflow rejection branch not verified");
                     Log("HKX live stage 128: "+std::string(oarProducer?"OBSERVED":"INCONCLUSIVE")+
                         " OAR producer chain entry="+std::to_string(producer)+
                         " registered delta="+std::to_string(count-before)+

@@ -187,3 +187,6 @@ Resolve bounded producer jump stubs before reporting OAR ownership. Verify obser
 
 ## v0.9.6
 Persist a private 32-bit name catalog and deduplicate loose OAR/DAR replacement paths against registered names. Unmatched assets are not proven overflow rejections. Capture actual OAR callback bytes for offline analysis. Hold actual private independent payload shared handles in bounded diagnostic lifecycle tickets (never native binding pointers). Capture transitive rotation helper candidates; native calls remain gated. No native registration or live playback. Build/runtime pending.
+
+## v0.9.7
+Use UTF-8 catalog keys and preserve wide filesystem paths; log exception messages and per-path conversion errors. Validate an unmatched catalog asset by independently reading and relocating a bounded HKX without native Queue or registration. Capture the OAR direct internal call candidate from verified callback bytes at RVA 0x93510 + 0x77 (not an identified overflow branch). No native playback publication. Build/runtime pending.
