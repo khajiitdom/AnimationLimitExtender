@@ -178,3 +178,6 @@ Own annotation records, compare exact native annotation count leaf across four t
 
 ## v0.9.3
 Prioritize absent root-motion HKX in bounded 24-candidate preflight, retain ordinary fallback. Verify reconstructed root motion storage after unload and owned annotation records against relocated file. Audit actual registration names via local 32-bit catalog above 65535; no rejected producer names recovered and catalog is diagnostic only. No native root motion execution, native annotation output dispatch, or deactivation hook yet. No live graph publication or actual cap increase. Build/runtime pending.
+
+## v0.9.4
+Add bounded, read-only deactivation observer over Injector's verified slot-7 signature at DataLoaded. Preserve later HipGuard hook, record numeric callback pairing with a fixed 48-ticket table, clear on pre-load. No locks held across native calls. Test private binding lease after view and registry retirement. Capture additional root-motion sampler/delta code ranges; execution and native annotation output remain gated. Audit OAR producer entry, not rejected-name interception. No live graph publication or cap increase. Build/runtime pending.

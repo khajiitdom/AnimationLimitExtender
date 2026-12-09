@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.3 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.4 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -593,6 +593,58 @@ namespace {
     // hkbNode declares Activate=4, Update=5, Deactivate=7.
     // Inspect the currently chained targets, never call a guessed signature.
     void ActivationObserver(RE::hkbClipGenerator*,const RE::hkbContext&);
+    std::atomic<ActivateFn> previousDeactivate{nullptr};
+    // Fixed capacity diagnostic tickets, not owning native objects.
+    struct LifecycleTicket {std::uintptr_t clip=0,character=0;std::uint64_t serial=0;};
+    std::array<LifecycleTicket,48> lifecycleTickets{};
+    std::mutex lifecycleMutex;
+    std::atomic<unsigned> lifecycleMatched{0};
+    void DeactivationObserver(RE::hkbClipGenerator* clip,const RE::hkbContext& ctx){
+        const auto original=previousDeactivate.load(std::memory_order_acquire);
+        const auto address=reinterpret_cast<std::uintptr_t>(clip);
+        std::uintptr_t character=0;
+        ReadValue(reinterpret_cast<std::uintptr_t>(&ctx),character);
+        LifecycleTicket ticket{};
+        {
+            std::scoped_lock lock(lifecycleMutex);
+            for(auto& t:lifecycleTickets)if(t.clip==address&&t.character==character&&t.serial){
+                ticket=t;t={};break;
+            }
+        }
+        // Do not hold a lock across the original hook or read clip memory
+        // after teardown. HipGuard's outer hook remains in the chain.
+        original(clip,ctx);
+        if(ticket.serial){
+            lifecycleMatched.fetch_add(1,std::memory_order_relaxed);
+            try{Log("HKX live stage 126: OBSERVED matched activation/deactivation serial="+std::to_string(ticket.serial)+
+                "; original chain returned, no native ownership proof");}catch(...){}
+        }
+    }
+    void InstallDeactivationObserver(){
+        if(!nativeEnabled||previousDeactivate.load(std::memory_order_acquire))return;
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
+        const auto cell=table.address()+7*sizeof(std::uintptr_t);
+        std::uintptr_t prior=0;
+        // Install only over the Injector ABI verified in ClipHooks.cpp.
+        // If HipGuard is already outermost, skip instead of rewriting its DLL.
+        if(!ReadValue(cell,prior)||!ExecutableInModule(prior,::GetModuleHandleW(L"AnimationInjector.dll"))){
+            Log("HKX live stage 125: SKIP unknown or already wrapped deactivation entry");return;
+        }
+        previousDeactivate.store(reinterpret_cast<ActivateFn>(prior),std::memory_order_release);
+        DWORD prot=0;
+        if(!::VirtualProtect(reinterpret_cast<void*>(cell),sizeof(void*),PAGE_READWRITE,&prot)){
+            previousDeactivate.store(nullptr,std::memory_order_release);return;
+        }
+        auto observed=::InterlockedCompareExchangePointer(reinterpret_cast<void* volatile*>(cell),
+            reinterpret_cast<void*>(&DeactivationObserver),reinterpret_cast<void*>(prior));
+        DWORD ignored=0;
+        const bool restored=::VirtualProtect(reinterpret_cast<void*>(cell),sizeof(void*),prot,&ignored)!=0;
+        if(observed!=reinterpret_cast<void*>(prior)){
+            previousDeactivate.store(nullptr,std::memory_order_release);
+            Log("HKX live stage 125: SKIP deactivation slot changed");
+        }else Log("HKX live stage 125: PASS installed read-only observer chained to Injector");
+        if(!restored)Log("HKX live stage 125: WARNING page protection restore failed");
+    }
     std::atomic<bool> lifecycleCaptured{false};
     // Resolve image ownership and bounded direct/indirect jump stubs.
     // No calls to discovered addresses, and no assumptions about hook ABI.
@@ -661,6 +713,7 @@ namespace {
             act==hip+0x14c60&&deact==hip+0x14c90&&ReadValue(act,a)&&ReadValue(deact,d)&&a==actPrefix&&d==deactPrefix&&
             ReadValue(hip+0x145278,priorAct)&&ReadValue(hip+0x145280,priorDeact)&&priorAct&&priorDeact;
         if(matched){AuditLifecycleTarget(priorAct,4);AuditLifecycleTarget(priorDeact,7);}
+        Log("HKX live stage 125 chain: "+std::string(matched&&priorDeact==reinterpret_cast<std::uintptr_t>(&DeactivationObserver)?"PASS":"OBSERVED")+" HipGuard saved deactivation entry checked");
         Log("HKX live stage 112: "+std::string(matched?"PASS":"SKIP")+
             " HipGuard 0.7.12 binary wrapper and saved-chain pointers inspected; no hook modifications");
         Log("HKX live stage 92: "+std::string(valid==4?"PASS":"INCONCLUSIVE")+
@@ -698,6 +751,15 @@ namespace {
         // Publish only a call-scoped numeric identity to this thread.
         // Never publish a binding pointer or change the reader descriptor.
         // No engine dereference is made through this scope after the call.
+        if(attached&&previousDeactivate.load(std::memory_order_acquire)){
+            std::scoped_lock lock(lifecycleMutex);
+            // Supersede earlier activation for the same address. A ticket
+            // is only evidence of a callback pair, not a lifetime guarantee.
+            for(auto& t:lifecycleTickets)if(t.clip==key.clip)t={};
+            for(auto& t:lifecycleTickets)if(!t.serial){
+                t={key.clip,key.character,static_cast<std::uint64_t>(sample)+1};break;
+            }
+        }
         const ActivationScope scope{key,native,65536u+native};
         const auto* prior=activeScope;
         const auto hitsBefore=readerTelemetry?::InterlockedCompareExchange(&readerTelemetry->hits,0,0):0;
@@ -1845,6 +1907,7 @@ namespace {
             }
         }
         recordsOK=recordsOK&&recordIndex==payload->annotations.size();
+        Log("HKX live stage 124: SKIP native annotation output ownership unverified");
         Log("HKX live stage 117: "+std::string(recordsOK&&recordIndex?"PASS":recordsOK?"SKIP":"INCONCLUSIVE")+
             " owned record/file equivalence after unload; native GetAnnotations output not invoked");
         const bool independentOK=stable&&ProbeNativeControl(*payload,
@@ -1890,14 +1953,19 @@ namespace {
             readerTelemetry->privateArray==0&&readerTelemetry->extendedWrapper==0;
         Log("HKX live stage 98: "+std::string(fallbackOnly?"PASS":"INCONCLUSIVE")+
             " native reader remains fallback-only; no live extended binding published");
-        Log("HKX live stage 118: SKIP no verified clip deactivation observer; existing hook chain preserved");
+        Log("HKX live stage 126 summary: matched callback pairs="+std::to_string(lifecycleMatched.load(std::memory_order_relaxed))+"; no ownership transfer");
         Log("HKX live stage 119: "+std::string(ownedAfterRetire?"PASS":"INCONCLUSIVE")+
             " independent payload ownership only; no native graph ownership transfer");
         Log("HKX live stage 111: SKIP native clip ownership transfer not proven; private control destruction only");
         Log("HKX live stage 104: SKIP publication blocked; full sampling="+
             std::to_string(multiFramePassed[0]&&multiFramePassed[1])+
             " real clip lifetime, root motion, event dispatch and producer registration not proven");
+        std::shared_ptr<const IndependentPayload> lease=stableViews?independentViews[0]->owner:nullptr;
         independentViews[0].reset();independentViews[1].reset();
+        const bool leaseOK=lease&&retired&&PayloadDigest(lease->pack.bytes)==lease->digest&&lease->bindingReady;
+        Log("HKX live stage 127: "+std::string(leaseOK?"PASS":"INCONCLUSIVE")+
+            " independent binding lease survives view and registry retirement; not a live clip lease");
+        lease.reset();
         Log("HKX control stage 84 final: "+std::string(stableViews?"PASS":"INCONCLUSIVE")+
             " both stable views retained until suite retirement");
         std::weak_ptr<const IndependentPayload> weakA=a,weakB=b;
@@ -2675,7 +2743,17 @@ namespace {
                 Log("HKX live stage 114: "+std::string(rootOK?"PASS":"INCONCLUSIVE")+
                     " independent root motion samples="+std::to_string(retained->motionSamples.size())+
                     "; no object finishing");
-                Log("HKX live stages 108-109: SKIP root motion helper and delta ABI not verified");
+                if(rootOK&&retained->motionVirtuals[3]){
+                    SnapshotLoaderEntry(retained->motionVirtuals[3],"native extracted motion sampler full prefix");
+                    // Existing log captured only the first 0x400 bytes of the
+                    // >0x800-byte delta routine. Do not execute the incomplete
+                    // fingerprint; capture the next two bounded ranges.
+                    if(retained->motionVirtuals[4]){
+                        SnapshotLoaderEntry(retained->motionVirtuals[4]+0x400,"native extracted motion delta continuation 400");
+                        SnapshotLoaderEntry(retained->motionVirtuals[4]+0x800,"native extracted motion delta continuation 800");
+                    }
+                }
+                Log("HKX live stages 121-123: SKIP native motion sampler/delta complete ABI audit pending");
             }
         }else Log("HKX live stage 103: SKIP no matching nonempty root motion object");
         retained->partial=partialSampler;retained->tracks=tracks;retained->floats=floatTracks;
@@ -3220,6 +3298,7 @@ namespace {
             } else {
                 Log("Native queue probe: no verified pending state; retained without retry");
                 StopProbeRetry();
+                {std::scoped_lock lock(lifecycleMutex);for(auto& ticket:lifecycleTickets)ticket={};}
             }
             return;
         }
@@ -3534,6 +3613,12 @@ namespace {
                         " producer catalog native names="+std::to_string(catalog.size())+
                         " unreadable="+std::to_string(unreadable)+" first="+std::to_string(first)+
                         " last="+std::to_string(last)+"; audit only, no overflow producer interception");
+                    const auto producer=reinterpret_cast<std::uintptr_t>(original);
+                    const bool oarProducer=ExecutableInModule(producer,::GetModuleHandleW(L"OpenAnimationReplacer.dll"));
+                    Log("HKX live stage 128: "+std::string(oarProducer?"OBSERVED":"INCONCLUSIVE")+
+                        " OAR producer chain entry="+std::to_string(producer)+
+                        " registered delta="+std::to_string(count-before)+
+                        "; rejected names not available at post-registration callback");
                     originalNameCount.store(before,std::memory_order_release);
                     registeredNameCount.store(count,std::memory_order_release);
                     Log("Live probe: original/Pandora-table count="+std::to_string(before)+
@@ -3602,7 +3687,7 @@ namespace {
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
             if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) InstallRegistrationProbe();
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
