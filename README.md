@@ -211,3 +211,6 @@ Registration-invocation-scoped rejection registry. The existing registration cal
 
 ## v0.10.4
 Completed registration rejection snapshots keyed by copied project/directory and invocation generation, with retained leases and stale generation rejection. Runtime publication currently restricted to DefaultFemale / Actors\\Character. Join completed rejection paths against additional inventory IDs only after the same registration callback returns. This is process-local evidence, not a live graph registry. Fatal OAR rejection cannot return or publish a completed snapshot; observer remains disabled by default. No actual playback, payload acquisition from confirmed rejected paths, or native hook changes. Added snapshot isolation/lifetime tests. Build and runtime pending.
+
+## v0.10.5
+Shared checked catalog payload resolver for inventory and completed rejection snapshots. Join schedules at most one matched rejection for deferred private HKX resolution (stage 166), using retained snapshot and inventory identities and wide paths; no native publication. Fatal/nonreturning OAR path remains a hard blocker for completed rejection snapshots. The optional overflow observer remains off. Existing native hooks unchanged. Integrated runtime baseline required before further hook changes. Build/runtime pending.

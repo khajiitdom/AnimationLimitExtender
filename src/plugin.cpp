@@ -66,7 +66,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.4 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.5 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -115,6 +115,13 @@ namespace {
     };
     std::mutex producerMutex;
     std::shared_ptr<const ProducerCatalog> producerCatalog;
+    struct RejectedAssetRequest {
+        ale::RejectionSnapshots::Lease snapshot;
+        std::shared_ptr<const ProducerCatalog> inventory;
+        std::uint32_t rejectionId=0,inventoryId=0;
+    };
+    std::mutex rejectedRequestMutex;
+    std::optional<RejectedAssetRequest> rejectedRequest;
     std::string NormalizeProducerPath(std::string path){
         for(auto& c:path){if(c=='/')c=static_cast<char>(92);c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));}
         const std::string prefix=R"(data\meshes\actors\character\)";
@@ -3263,6 +3270,42 @@ namespace {
     };
     std::mutex catalogPayloadMutex;
     std::shared_ptr<const CatalogPayload> catalogPayload;
+    // Resolve only through the retained wide path, never construct a
+    // filesystem path from an untrusted rejection string. Same generation
+    // and inventory identity are required at both ends of the operation.
+    std::shared_ptr<const CatalogPayload> ResolveCatalogPayload(
+        const std::shared_ptr<const ProducerCatalog>& catalog,std::uint32_t id){
+        if(!catalog)return {};
+        const auto n=ale::AdditionalIds::ordinal(id,catalog->capacity);
+        if(!n||*n>=catalog->loosePaths.size())return {};
+        const auto pos=catalog->nativeCount+*n;
+        if(pos>=catalog->names.size())return {};
+        const auto found=catalog->ids.find(catalog->names[pos]);
+        if(found==catalog->ids.end()||found->second!=id)return {};
+        std::ifstream file(catalog->loosePaths[*n],std::ios::binary|std::ios::ate);
+        if(!file)return {};
+        const auto size=file.tellg();
+        if(size<64||size>4*1024*1024)return {};
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+        file.seekg(0);
+        if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))return {};
+        const auto parsed=ale::InspectPack(bytes,true);
+        if(!parsed.fixups)return {};
+        auto pack=ale::RelocatePack(bytes,parsed);
+        if(!pack.linked||(pack.type!=3&&pack.type!=5)||!pack.tracks||pack.tracks>4096||pack.floatTracks>4096)return {};
+        auto payload=std::make_shared<CatalogPayload>();
+        payload->catalog=catalog;
+        payload->id=id;
+        payload->pack=std::move(pack);
+        for(const auto& [from,to]:payload->pack.edges){
+            std::uintptr_t ptr=0;
+            if(from>payload->pack.bytes.size()||payload->pack.bytes.size()-from<sizeof(ptr)||
+                to>=payload->pack.bytes.size())return {};
+            std::memcpy(&ptr,payload->pack.bytes.data()+from,sizeof(ptr));
+            if(ptr!=reinterpret_cast<std::uintptr_t>(payload->pack.bytes.data()+to))return {};
+        }
+        return payload;
+    }
     void ProbeCatalogAsset(){
         static std::atomic<bool> attempted{false};
         std::shared_ptr<const ProducerCatalog> catalog;
@@ -3273,44 +3316,16 @@ namespace {
         unsigned attempts=0;
         for(std::size_t i=0;i<catalog->loosePaths.size()&&attempts<24;++i,++attempts){
             try{
-                std::ifstream file(catalog->loosePaths[i],std::ios::binary|std::ios::ate);
-                if(!file)continue;
-                const auto size=file.tellg();
-                if(size<64||size>4*1024*1024)continue;
-                std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
-                file.seekg(0);
-                if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))continue;
-                const auto parsed=ale::InspectPack(bytes,true);
-                if(!parsed.fixups)continue;
-                auto pack=ale::RelocatePack(bytes,parsed);
-                if(!pack.linked||(pack.type!=3&&pack.type!=5)||!pack.tracks||pack.tracks>4096||pack.floatTracks>4096)continue;
-                const auto pos=catalog->nativeCount+i;
                 const auto logical=ale::AdditionalIds::fromOrdinal(i,catalog->capacity);
                 if(!logical)continue;
                 const auto id=*logical;
-                const auto found=catalog->ids.find(catalog->names[pos]);
-                const bool matches=found!=catalog->ids.end()&&found->second==id;
-                Log("HKX live stage 150: "+std::string(matches?"PASS":"INCONCLUSIVE")+
-                    " catalog ID="+std::to_string(id)+" tracks="+std::to_string(pack.tracks)+
-                    " bytes="+std::to_string(pack.bytes.size())+" path="+catalog->names[pos]+
+                auto payload=ResolveCatalogPayload(catalog,id);
+                if(!payload)continue;
+                Log("HKX live stage 150: PASS catalog ID="+std::to_string(id)+
+                    " tracks="+std::to_string(payload->pack.tracks)+
+                    " bytes="+std::to_string(payload->pack.bytes.size())+
+                    " path="+catalog->names[catalog->nativeCount+i]+
                     "; independent file reconstruction only, no native slot");
-                if(!matches)continue;
-                auto payload=std::make_shared<CatalogPayload>();
-                payload->catalog=catalog;
-                payload->id=id;
-                payload->pack=std::move(pack);
-                // Move-only PackRelocated preserves the vector allocation and
-                // its internal fixups. Verify each pointer after the move.
-                bool links=true;
-                for(const auto& [from,to]:payload->pack.edges){
-                    std::uintptr_t ptr=0;
-                    if(from>payload->pack.bytes.size()||
-                        payload->pack.bytes.size()-from<sizeof(ptr)||
-                        to>=payload->pack.bytes.size()){links=false;break;}
-                    std::memcpy(&ptr,payload->pack.bytes.data()+from,sizeof(ptr));
-                    if(ptr!=reinterpret_cast<std::uintptr_t>(payload->pack.bytes.data()+to)){links=false;break;}
-                }
-                if(!links)continue;
                 {
                     std::scoped_lock lock(producerMutex,catalogPayloadMutex);
                     if(producerCatalog!=catalog)return;
@@ -3339,9 +3354,31 @@ namespace {
         }
         Log("HKX live stage 150: INCONCLUSIVE no supported asset in bounded 24-candidate scan");
     }
+    void ProbeRejectedAsset(){
+        std::optional<RejectedAssetRequest> request;
+        {std::scoped_lock lock(rejectedRequestMutex);request.swap(rejectedRequest);}
+        if(!request)return;
+        const auto& r=*request;
+        if(!r.snapshot||!r.inventory)return;
+        const auto* key=r.snapshot->entries.resolve(r.rejectionId);
+        const auto n=ale::AdditionalIds::ordinal(r.inventoryId,r.inventory->capacity);
+        if(!key||!n||*n>=r.inventory->loosePaths.size()||
+            r.inventory->nativeCount+*n>=r.inventory->names.size()||
+            *key!=r.inventory->names[r.inventory->nativeCount+*n])return;
+        auto payload=ResolveCatalogPayload(r.inventory,r.inventoryId);
+        bool current=false;
+        {std::scoped_lock lock(producerMutex);current=producerCatalog==r.inventory;}
+        const bool ok=current&&payload&&payload->id==r.inventoryId;
+        Log("HKX live stage 166: "+std::string(ok?"PASS":"INCONCLUSIVE")+
+            " completed rejection ID="+std::to_string(r.rejectionId)+
+            " inventory ID="+std::to_string(r.inventoryId)+
+            " generation="+std::to_string(r.snapshot->generation)+
+            " private payload bytes="+std::to_string(payload?payload->pack.bytes.size():0)+
+            "; no native publication");
+    }
     void TryProbeLoad(bool usePandora) {
         if (!nativeEnabled) return;
-        try{ProbeCatalogAsset();}catch(...){} 
+        try{ProbeRejectedAsset();ProbeCatalogAsset();}catch(...){} 
         const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
         if (::GetPrivateProfileIntW(L"Experimental",L"EnableNativeQueueProbe",1,ini.c_str())!=1) return;
         if (!previousActivate.load(std::memory_order_acquire)) return;
@@ -3897,6 +3934,10 @@ namespace {
                                 if(!ordinal){++native;continue;}
                                 if(*ordinal>=inventory->loosePaths.size()){++missing;continue;}
                                 ++matched;
+                                if(matched==1){
+                                    std::scoped_lock lock(rejectedRequestMutex);
+                                    rejectedRequest=RejectedAssetRequest{snapshot,inventory,*id,it->second};
+                                }
                             }
                             Log("HKX live stage 165: OBSERVED completed rejection-to-inventory join matched="+
                                 std::to_string(matched)+" native="+std::to_string(native)+
