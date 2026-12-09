@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.9.0 - experimental activation observer");
+        Log("AnimationLimitExtender 0.9.1 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -2489,7 +2489,7 @@ namespace {
                 std::memcmp(pack.bytes.data()+off,nativeText.data(),nativeText.size())==0;
         };
         bool annotationsOK=annotationRead&&annotationCount==privateAnnotations&&annotationCount<=4096;
-        unsigned compared=0;
+        unsigned annotationRecordsCompared=0;
         const auto tracksEdge=pack.edges.find(pack.animation+0x28);
         if(annotationsOK&&annotationCount){
             annotationsOK=nativeAnnotations&&tracksEdge!=pack.edges.end()&&
@@ -2500,7 +2500,7 @@ namespace {
                 std::uintptr_t namePtr=0,entries=0;std::uint32_t count=0;
                 annotationsOK=ReadValue(addr,namePtr)&&ReadValue(addr+8,entries)&&
                     ReadValue(addr+0x10,count)&&count==ale::PackU32(pack.bytes.data()+off+0x10)&&
-                    count<=4096&&compared+count<=8192&&stringEqual(namePtr,off);
+                    count<=4096&&annotationRecordsCompared+count<=8192&&stringEqual(namePtr,off);
                 const auto edge=pack.edges.find(off+8);
                 if(annotationsOK&&count){
                     annotationsOK=entries&&edge!=pack.edges.end()&&range(edge->second,std::size_t(count)*16);
@@ -2511,13 +2511,13 @@ namespace {
                         std::memcpy(&ft,pack.bytes.data()+file,4);
                         annotationsOK=ReadValue(native,nt)&&ReadValue(native+8,txt)&&
                             std::isfinite(nt)&&nt==ft&&stringEqual(txt,file+8);
-                        if(annotationsOK)++compared;
+                        if(annotationsOK)++annotationRecordsCompared;
                     }
                 }
             }
         }
-        Log("HKX live stage 102: "+std::string(!compared&&annotationsOK?"SKIP":annotationsOK?"PASS":"INCONCLUSIVE")+
-            " annotation records compared="+std::to_string(compared)+"; metadata only, no dispatch");
+        Log("HKX live stage 102: "+std::string(!annotationRecordsCompared&&annotationsOK?"SKIP":annotationsOK?"PASS":"INCONCLUSIVE")+
+            " annotation records compared="+std::to_string(annotationRecordsCompared)+"; metadata only, no dispatch");
         const auto motionEdge=pack.edges.find(pack.animation+0x20);
         if(nativeMotion&&motionEdge!=pack.edges.end()){
             std::uintptr_t motionVT=0;
