@@ -63,7 +63,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.8.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.8.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " animations per project; NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -589,6 +589,29 @@ namespace {
         explicit ActivationScopeGuard(const ActivationScope* scope):previous(activeScope){activeScope=scope;}
         ~ActivationScopeGuard(){activeScope=previous;}
     };
+    // Bounded read-only lifecycle inventory. CommonLibSSE-NG v3.7.0
+    // hkbNode declares Activate=4, Update=5, Deactivate=7.
+    // Inspect the currently chained targets, never call a guessed signature.
+    void ActivationObserver(RE::hkbClipGenerator*,const RE::hkbContext&);
+    std::atomic<bool> lifecycleCaptured{false};
+    void AuditClipLifecycle() {
+        if(lifecycleCaptured.exchange(true))return;
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
+        unsigned valid=0;
+        for(unsigned slot:std::array<unsigned,4>{0,4,5,7}){
+            std::uintptr_t entry=0;
+            if(!ReadValue(table.address()+8*slot,entry)||!entry)continue;
+            const bool native=ExecutableInModule(entry,::GetModuleHandleW(nullptr));
+            const bool injector=ExecutableInModule(entry,::GetModuleHandleW(L"AnimationInjector.dll"));
+            const bool oar=ExecutableInModule(entry,::GetModuleHandleW(L"OpenAnimationReplacer.dll"));
+            if(native||injector||oar||entry==reinterpret_cast<std::uintptr_t>(&ActivationObserver))++valid;
+            Log("HKX lifecycle slot="+std::to_string(slot)+" native="+std::to_string(native)+
+                " injector="+std::to_string(injector)+" oar="+std::to_string(oar));
+            if(native)SnapshotLoaderEntry(entry,"native clip lifecycle slot "+std::to_string(slot));
+        }
+        Log("HKX live stage 92: "+std::string(valid==4?"PASS":"INCONCLUSIVE")+
+            " lifecycle vtable inventory only; no deactivation hook");
+    }
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
         // Installed only after the previous function has been published.
@@ -603,6 +626,7 @@ namespace {
         std::uint16_t native=0xffff;
         bool attached=false;
         try {
+            AuditClipLifecycle();
             before = ObserveBinding(clip, context);
             if (CaptureClipIdentity(clip,context,static_cast<std::uint64_t>(sample)+1,key,native)) {
                 // Test label, not an actual registered extended animation.
@@ -622,6 +646,7 @@ namespace {
         // No engine dereference is made through this scope after the call.
         const ActivationScope scope{key,native,65536u+native};
         const auto* prior=activeScope;
+        const auto hitsBefore=readerTelemetry?::InterlockedCompareExchange(&readerTelemetry->hits,0,0):0;
         if(attached){
             try {Log("HKX live stage 88: PASS real activation identity native="+
                 std::to_string(native)+" scope="+std::to_string(key.scope));}catch(...){}
@@ -635,6 +660,11 @@ namespace {
                     " thread-local diagnostic ID only; no real replacement selection");}catch(...){}
             }
             original(clip, context);
+        }
+        const auto hitsAfter=readerTelemetry?::InterlockedCompareExchange(&readerTelemetry->hits,0,0):0;
+        if(attached){
+            try {Log("HKX live stage 97: OBSERVED global reader delta="+std::to_string(hitsAfter-hitsBefore)+
+                " during activation; concurrent hits possible, no clip-specific proof");}catch(...){}
         }
         sidecar.retire();
         if(attached){
@@ -1518,13 +1548,13 @@ namespace {
         if(independent&&equal) {
             const auto update=base+0xbd9440,full=base+0xc32280,fullBridge=base+0xbe0a60;
             const bool updateCode=ControlCodeMatches(update,0x308,0xdff88dedu);
-            const bool fullCode=ControlCodeMatches(full,43,0x6ce40e5bu)&&
-                ControlCodeMatches(fullBridge,43,0x63adea3du);
+            const bool fullCode=ControlCodeMatches(full,44,0x6ce40e5bu)&&
+                ControlCodeMatches(fullBridge,42,0x63adea3du);
             std::uintptr_t fullSlot=0;
             const bool fullDispatch=fullCode&&ReadValue(vt+24,fullSlot)&&fullSlot==full;
             float duration=0;
             ReadValue(animation+0x14,duration);
-            if(updateCode&&fullDispatch&&std::isfinite(duration)&&duration>0.1f&&emptyListeners&&
+            if(updateCode&&std::isfinite(duration)&&duration>0.1f&&emptyListeners&&
                 getWord(0x5c)==0x3f800000u&&getWord(0x9c)==0&&getWord(0xa0)==0) {
                 using Update=void(*)(void*,float);
                 using FullBridge=void(*)(void*,RE::hkQsTransform*,float*,void*);
@@ -1573,19 +1603,21 @@ namespace {
                     reinterpret_cast<Bridge>(bridge)(control,static_cast<std::int32_t>(payload.tracks),&poses[1].value,
                         static_cast<std::int32_t>(payload.floats),floats.data()+4,nullptr);
                     matched=matched&&compareFrames();
-                    reset(poses,floats);
-                    reinterpret_cast<FullBridge>(fullBridge)(control,&poses[1].value,floats.data()+4,nullptr);
-                    fullMatched=fullMatched&&compareFrames();
+                    if(fullDispatch){
+                        reset(poses,floats);
+                        reinterpret_cast<FullBridge>(fullBridge)(control,&poses[1].value,floats.data()+4,nullptr);
+                        fullMatched=fullMatched&&compareFrames();
+                    }
                     ++completed;
                     if(!matched||!fullMatched)break;
                 }
-                const bool all=advances&&matched&&fullMatched&&completed==32;
+                const bool all=advances&&matched&&fullDispatch&&fullMatched&&completed==32;
                 multiFramePassed[activeLiveProbe]=all;
                 Log("HKX control stage 85: "+std::string(advances&&completed==32?"PASS":"INCONCLUSIVE")+
                     " time advancement frames="+std::to_string(completed));
                 Log("HKX control stage 86: "+std::string(matched&&completed==32?"PASS":"INCONCLUSIVE")+
                     " direct/partial bridge pose equivalence");
-                Log("HKX control stage 87: "+std::string(fullMatched&&completed==32?"PASS":"INCONCLUSIVE")+
+                Log("HKX control stage 87: "+std::string(!fullDispatch?"SKIP":fullMatched&&completed==32?"PASS":"INCONCLUSIVE")+
                     " full-track virtual dispatch; no live graph");
             } else Log("HKX control stages 85-87: SKIP update/full dispatch gate code="+
                 std::to_string(updateCode)+" full="+std::to_string(fullDispatch));
@@ -1669,7 +1701,7 @@ namespace {
         // Stable local ABI views; install the exact partial sampler in slot 4
         // of a private table, never publish a synthetic vtable to live graph.
         auto owned=std::make_unique<IndependentControlView>(payload);
-        if(ControlCodeMatches(base+0xc32280,43,0x6ce40e5bu))owned->vt[3]=base+0xc32280;
+        if(ControlCodeMatches(base+0xc32280,44,0x6ce40e5bu))owned->vt[3]=base+0xc32280;
         const auto address=reinterpret_cast<std::uintptr_t>(owned.get());
         independentViews[activeLiveProbe]=std::move(owned);
         const bool stable=reinterpret_cast<std::uintptr_t>(independentViews[activeLiveProbe].get())==address;
@@ -1709,6 +1741,15 @@ namespace {
             independentViews[0]->animation.data()!=independentViews[1]->animation.data();
         Log("HKX live stage 90: SKIP live graph publication; annotation/root motion/virtual lifetime unverified; isolated multi-frame="+
             std::to_string(multiFramePassed[0]&&multiFramePassed[1]));
+        const bool ownedAfterRetire=retired&&stableViews&&
+            PayloadDigest(independentViews[0]->owner->pack.bytes)==independentViews[0]->owner->digest&&
+            PayloadDigest(independentViews[1]->owner->pack.bytes)==independentViews[1]->owner->digest;
+        Log("HKX live stage 96: "+std::string(ownedAfterRetire?"PASS":"INCONCLUSIVE")+
+            " private views retain payload after registry retirement; no native clip ownership");
+        const bool fallbackOnly=readerTelemetry&&VerifyNativeReader()&&
+            readerTelemetry->privateArray==0&&readerTelemetry->extendedWrapper==0;
+        Log("HKX live stage 98: "+std::string(fallbackOnly?"PASS":"INCONCLUSIVE")+
+            " native reader remains fallback-only; no live extended binding published");
         independentViews[0].reset();independentViews[1].reset();
         Log("HKX control stage 84 final: "+std::string(stableViews?"PASS":"INCONCLUSIVE")+
             " both stable views retained until suite retirement");
@@ -1979,12 +2020,12 @@ namespace {
         // offsets +0x58/+0x68 and payload +0x98; it does not access
         // individual arrays +0x78/+0x88 or its incoming cache argument.
         // Verify the entire observed partial body (including RET).
-        constexpr std::array<unsigned char,43> fullExpected{
+        constexpr std::array<unsigned char,44> fullExpected{
             0x48,0x83,0xec,0x48,0x48,0x8b,0x44,0x24,0x70,0x48,0x8b,0x11,0x48,0x89,0x44,0x24,
             0x30,0x8b,0x41,0x1c,0x4c,0x89,0x4c,0x24,0x28,0x4d,0x8b,0xc8,0x44,0x8b,0x41,0x18,
-            0x89,0x44,0x24,0x20,0xff,0x52,0x20,0x48,0x83,0xc4,0x48
+            0x89,0x44,0x24,0x20,0xff,0x52,0x20,0x48,0x83,0xc4,0x48,0xc3
         };
-        std::array<unsigned char,43> fullBytes{};
+        std::array<unsigned char,44> fullBytes{};
         std::array<unsigned char,0x308> partialBytes{};
         std::array<unsigned char,4> frameBytes{};
         std::uint32_t hash=2166136261u;
@@ -2331,6 +2372,41 @@ namespace {
         retained->vt[8]=frameCount;
         const auto ownVT=reinterpret_cast<std::uintptr_t>(retained->vt.data());
         std::memcpy(retained->view.data(),&ownVT,8);
+        // Native animation virtual inventory; only executable addresses
+        // within SkyrimSE.exe are captured. Do not infer unknown signatures.
+        static bool animationVirtualsCaptured=false;
+        if(!animationVirtualsCaptured){
+            animationVirtualsCaptured=true;
+            std::uintptr_t nativeVT=0;
+            unsigned verified=0;
+            if(ReadValue(current.animation,nativeVT)&&nativeVT){
+                for(unsigned slot=0;slot<16;++slot){
+                    std::uintptr_t fn=0;
+                    if(!ReadValue(nativeVT+8*slot,fn)||!ExecutableInModule(fn,exe))break;
+                    ++verified;
+                    Log("HKX animation virtual slot="+std::to_string(slot)+" RVA="+std::to_string(fn-base));
+                    if(slot>=9&&slot<16)SnapshotLoaderEntry(fn,"native animation virtual candidate "+std::to_string(slot));
+                }
+            }
+            Log("HKX live stage 93: "+std::string(verified>=9?"PASS":"INCONCLUSIVE")+
+                " executable virtual candidates="+std::to_string(verified)+"; unknown slots not invoked");
+        }
+        // Serialized root-motion and annotation metadata inventory. The
+        // actual animation layout has extractedMotion at +0x20 and the
+        // annotation hkArray at +0x28. Do not copy native pointers.
+        std::uintptr_t nativeMotion=0,nativeAnnotations=0;
+        std::uint32_t annotationCount=0;
+        const bool motionRead=ReadValue(current.animation+0x20,nativeMotion);
+        const bool motionFixup=retained->pack.edges.contains(retained->pack.animation+0x20);
+        Log("HKX live stage 94: "+std::string(motionRead&&(bool(nativeMotion)==motionFixup)?"PASS":"INCONCLUSIVE")+
+            " root motion presence only; native="+std::to_string(bool(nativeMotion))+
+            " privateFixup="+std::to_string(motionFixup)+"; no extracted motion execution");
+        const bool annotationRead=ReadValue(current.animation+0x28,nativeAnnotations)&&
+            ReadValue(current.animation+0x30,annotationCount);
+        const auto privateAnnotations=ale::PackU32(retained->pack.bytes.data()+retained->pack.animation+0x30);
+        Log("HKX live stage 95: "+std::string(annotationRead&&annotationCount==privateAnnotations?"PASS":"INCONCLUSIVE")+
+            " annotation track counts native="+std::to_string(annotationCount)+" private="+
+            std::to_string(privateAnnotations)+"; no event playback");
         retained->partial=partialSampler;retained->tracks=tracks;retained->floats=floatTracks;
         retained->time=t;retained->name=path;
         retained->digest=PayloadDigest(retained->pack.bytes);
