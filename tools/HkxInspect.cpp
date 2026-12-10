@@ -27,14 +27,17 @@ int main(int argc,char** argv){
         if(!pack.linked){
             std::cout<<path<<" : unsupported binding: "<<pack.error<<"\n";++unsupported;continue;
         }
-        auto layout=ale::CheckBindingLayout(pack,parsed);
+        auto layout=ale::CheckBindingLayout(pack,parsed,ale::BindingLayoutPolicy::OfflineInspection);
         std::cout<<path<<" : tracks="<<pack.tracks<<" floatTracks="<<pack.floatTracks
-            <<" duration="<<pack.duration<<" type="<<pack.type;
+            <<" duration="<<pack.duration<<" type="<<pack.type
+            <<" transformMap="<<pack.transformMap<<" floatMap="<<pack.floatMap;
         if(!layout){
             std::cout<<" layout=unsupported\n";++unsupported;continue;
         }
         std::cout<<" frames="<<layout->frames<<" blocks="<<layout->blocks
-            <<" compressedBytes="<<layout->compressedBytes<<" layout=accepted\n";
+            <<" compressedBytes="<<layout->compressedBytes
+            <<" mapping="<<(layout->implicitTransformMap?"omitted":"explicit")
+            <<" layout=accepted\n";
         ++accepted;
     }
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported

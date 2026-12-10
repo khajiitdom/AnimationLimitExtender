@@ -250,3 +250,6 @@ Adds uniform unsigned 8/16-bit little-endian scalar dequantization with explicit
 
 ## v0.10.16 — offline HKX corpus inspection
 Adds ALEHkxInspect, a standalone read-only command-line utility for local HKX files. Run `ALEHkxInspect.exe file.hkx` to report supported structural layout, timing and track metadata without launching Skyrim. Unsupported layouts are not necessarily corrupt. The inspector does not decode compressed samples or prove playback. No OAR changes.
+
+## v0.10.17 — real HKX corpus findings and offline omitted-map support
+Inspected 93 user-provided animation files (87 distinct SHA-256 digests): 74 idle, 5 walk, 5 run, 9 jump/landing. All contain type-5 spline animation, zero float tracks and omitted transform maps; 79 have 156 tracks and 14 have 97 tracks. Offline layout inspection now recognizes omitted transform maps without assuming skeleton identity. The default runtime layout policy is unchanged. Regression tests cover omitted maps and unexpected fixups. A separate Python metadata inspection found no timing, block-range, offset-count or extent mismatches under the current numerical predicates; this is not a run of the C++ inspector or compressed decoding. User assets are not included in the repository. No runtime hook changes or playback claims.

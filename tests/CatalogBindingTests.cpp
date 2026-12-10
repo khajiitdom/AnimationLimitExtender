@@ -31,6 +31,16 @@ int main(){
     if(CheckBindingLayout(p,view))return 11;
     link(192+0x20,320);
     if(!CheckBindingLayout(p,view))return 12;
+    // The original HKX corpus uses an omitted transform map.
+    p.edges.erase(192+0x20);put(192+0x20,std::uintptr_t{0});
+    p.transformMap=0;put(192+0x28,0u);
+    if(CheckBindingLayout(p,view))return 17;
+    auto implicit=CheckBindingLayout(p,view,BindingLayoutPolicy::OfflineInspection);
+    if(!implicit||!implicit->implicitTransformMap)return 18;
+    link(192+0x20,320);
+    if(CheckBindingLayout(p,view,BindingLayoutPolicy::OfflineInspection))return 19;
+    p.transformMap=1;put(192+0x28,1u);
+    if(!CheckBindingLayout(p,view))return 20;
     auto owner=std::make_shared<Payload>();owner->pack=std::move(p);
     BindingLease<Payload> lease{owner,*valid};owner.reset();
     if(!lease||lease.owner->pack.bytes.size()!=1024)return 6;

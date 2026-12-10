@@ -9,8 +9,11 @@ namespace ale {
 struct BindingLayout {
     std::size_t blockOffsets=0,floatOffsets=0,compressed=0,transforms=0,floats=0;
     std::uint32_t frames=0,blocks=0,mask=0,compressedBytes=0;
+    bool implicitTransformMap=false;
 };
-inline std::optional<BindingLayout> CheckBindingLayout(const PackRelocated& p,const PackView& parsed){
+enum class BindingLayoutPolicy { ExplicitOnly, OfflineInspection };
+inline std::optional<BindingLayout> CheckBindingLayout(const PackRelocated& p,const PackView& parsed,
+    BindingLayoutPolicy policy=BindingLayoutPolicy::ExplicitOnly){
     auto range=[&](std::size_t off,std::size_t n){
         if(off>p.bytes.size()||n>p.bytes.size()-off)return false;
         for(const auto& sec:parsed.sections){
@@ -53,9 +56,12 @@ inline std::optional<BindingLayout> CheckBindingLayout(const PackRelocated& p,co
        !edge(p.animation+0x58,std::size_t(out.blocks)*4,4,out.blockOffsets)||
        !edge(p.animation+0x68,std::size_t(out.blocks)*4,4,out.floatOffsets)||
        !edge(p.animation+0x98,out.compressedBytes,16,out.compressed))return {};
-    // Conservative initial support: explicit maps of exactly one entry per
-    // track. Empty/implicit transform maps remain unsupported, not invalid HKX.
-    if(p.transformMap!=p.tracks||p.floatMap!=p.floatTracks||
+    // Real corpus files can omit transform maps. Recognize this only
+    // for offline inspection; no inferred skeleton mapping is certified.
+    out.implicitTransformMap=p.transformMap==0;
+    const bool transformSupported=p.transformMap==p.tracks||
+        (policy==BindingLayoutPolicy::OfflineInspection&&out.implicitTransformMap);
+    if(!transformSupported||p.floatMap!=p.floatTracks||
        !edge(p.binding+0x20,std::size_t(p.transformMap)*2,2,out.transforms)||
        !edge(p.binding+0x30,std::size_t(p.floatMap)*2,2,out.floats))return {};
     // Separate storage regions must not overlap. This is a conservative
