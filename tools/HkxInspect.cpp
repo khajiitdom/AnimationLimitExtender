@@ -4,6 +4,7 @@
 #include "AnimationClassSummary.h"
 #include "ReferenceFrameRead.h"
 #include "AnnotationRead.h"
+#include "SplineBlockDecode.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -12,6 +13,7 @@ namespace fs=std::filesystem;
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
     unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
+    std::size_t splinePoseDecoded=0,splinePoseRejected=0,splineBlocksDecoded=0;
     std::size_t referenceSamples=0,annotationFiles=0,annotationRejected=0,annotationEvents=0,annotationOutside=0,timelineEvents=0;
     for(int i=1;i<argc;++i){
         const fs::path path(argv[i]);
@@ -95,6 +97,28 @@ int main(int argc,char** argv){
             <<" layout=accepted\n";
         if(layout->implicitTransformMap)
             std::cout<<"  skeletonMapping=unverified (omitted map; bone order must be confirmed)\n";
+        bool poseOK=true;
+        const auto maxFrames=ale::PackU32(pack.bytes.data()+pack.animation+0x40);
+        for(std::uint32_t i=0;i<layout->blocks;++i){
+            const auto begin=ale::PackU32(pack.bytes.data()+layout->blockOffsets+4ULL*i);
+            const auto end=i+1<layout->blocks?
+                ale::PackU32(pack.bytes.data()+layout->blockOffsets+4ULL*(i+1)):layout->compressedBytes;
+            const auto transformEnd=pack.floatTracks?
+                ale::PackU32(pack.bytes.data()+layout->floatOffsets+4ULL*i):end-begin;
+            const auto firstFrame=std::uint64_t(i)*(maxFrames-1);
+            const auto lastFrame=std::min<std::uint64_t>(maxFrames-1,layout->frames-1-firstFrame);
+            auto block=ale::DecodeSplineTransformBlock(
+                std::span<const unsigned char>(bytes.data()+layout->compressed+begin,transformEnd),
+                pack.tracks,layout->mask,double(lastFrame));
+            if(!block||!block->sample(0)||!block->sample(double(lastFrame)*.5)||
+               !block->sample(double(lastFrame))){
+                poseOK=false;std::cout<<"  splineTransformBlock="<<i<<" unsupported\n";break;
+            }
+            ++splineBlocksDecoded;
+        }
+        if(poseOK)++splinePoseDecoded;else ++splinePoseRejected;
+        std::cout<<"  splineTransformPose="<<(poseOK?"sampled":"unsupported")
+            <<" floatTracksDecoded=0\n";
         ++accepted;
     }
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported
@@ -102,6 +126,8 @@ int main(int argc,char** argv){
         <<" referenceRejected="<<referenceRejected<<" referenceSamples="<<referenceSamples
         <<" annotationFiles="<<annotationFiles<<" annotationRejected="<<annotationRejected
         <<" annotationEvents="<<annotationEvents<<" annotationOutside="<<annotationOutside
-        <<" timelineEvents="<<timelineEvents<<" playbackVerified=0\n";
+        <<" timelineEvents="<<timelineEvents<<" splinePoseDecoded="<<splinePoseDecoded
+        <<" splinePoseRejected="<<splinePoseRejected<<" splineBlocksDecoded="<<splineBlocksDecoded
+        <<" playbackVerified=0\n";
     return (unsupported||referenceRejected||annotationRejected)?1:0;
 }
