@@ -18,7 +18,13 @@ int main(){
     put(0x60,1u);put(0x70,1u);put(0xa0,32u);
     put(192+0x28,1u);
     link(192+0x18,0);link(192+0x20,320);link(0x58,336);link(0x68,352);link(0x98,384);
-    auto valid=CheckBindingLayout(p,view);
+    BindingLayoutIssue issue=BindingLayoutIssue::Metadata;
+    auto valid=CheckBindingLayout(p,view,BindingLayoutPolicy::ExplicitOnly,&issue);
+    if(issue!=BindingLayoutIssue::None)return 21;
+    put(0x50,0.f);
+    if(CheckBindingLayout(p,view,BindingLayoutPolicy::ExplicitOnly,&issue)||
+       issue!=BindingLayoutIssue::Timing)return 22;
+    put(0x50,1.f);
     if(!valid||valid->blocks!=1||valid->transforms!=320)return 1;
     put(336,32u);if(CheckBindingLayout(p,view))return 2;put(336,0u);
     put(0x50,0.0f);if(CheckBindingLayout(p,view))return 3;put(0x50,1.0f);

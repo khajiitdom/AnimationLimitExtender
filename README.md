@@ -268,3 +268,6 @@ Reject nonempty serialized array pointer fields and test duplicate fixups and su
 
 ## v0.10.22 — full offline interleaved keyframe verification
 Inspector compares all sampled keyframes to decoded frame data, including translation, scale, quaternion orientation (sign invariant), and float tracks. Adds synthetic multi-frame regression cases. Real corpus and Havok equivalence remain unverified; no runtime changes. ALE-only packaging retained.
+
+## v0.10.23 — binding validation issue classification
+Classifies structural validation failures without relaxing runtime acceptance. Issue codes: 0 none, 1 metadata, 2 scalar mismatch, 3 timing, 4 arrays, 5 mapping, 6 overlap, 7 block range. No playback or hook changes. Regression tests cover success and timing failure.

@@ -68,7 +68,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.22 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.23 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3307,7 +3307,10 @@ namespace {
             std::memcpy(&ptr,payload->pack.bytes.data()+from,sizeof(ptr));
             if(ptr!=reinterpret_cast<std::uintptr_t>(payload->pack.bytes.data()+to))return {};
         }
-        payload->bindingLayout=ale::CheckBindingLayout(payload->pack,parsed);
+        ale::BindingLayoutIssue layoutIssue{};
+        payload->bindingLayout=ale::CheckBindingLayout(payload->pack,parsed,ale::BindingLayoutPolicy::ExplicitOnly,&layoutIssue);
+        if(!payload->bindingLayout)Log("Catalog binding rejected: issue="+std::to_string(static_cast<unsigned>(layoutIssue))+
+            " transformMap="+std::to_string(payload->pack.transformMap)+" tracks="+std::to_string(payload->pack.tracks));
         return payload;
     }
     ale::BindingLease<CatalogPayload> AcquireCatalogBinding(const std::shared_ptr<const CatalogPayload>& payload){
