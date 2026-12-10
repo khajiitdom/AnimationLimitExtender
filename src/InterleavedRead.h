@@ -35,6 +35,10 @@ inline std::optional<InterleavedPoseClip> ReadInterleavedPose(
             if(target)return {};
             target=edge.target;
         }
+        // Serialized array pointer fields must be empty; use only the
+        // validated file-relative fixup, never a serialized address.
+        if(!std::all_of(bytes.begin()+a+field,bytes.begin()+a+field+8,
+            [](unsigned char b){return b==0;}))return {};
         if(!size)return target?std::nullopt:std::optional<std::size_t>{0};
         if(!target||!range(*target,size)||*target%4)return {};
         if(*target<a+0x58&&a<*target+size)return {};

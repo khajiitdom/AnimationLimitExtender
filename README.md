@@ -262,3 +262,6 @@ Adds frame-major decoded transform and float sampling with linear translation/sc
 
 ## v0.10.20 — offline interleaved HKX extraction
 Adds a bounded reader for the observed type-1 interleaved layout, with frame-major 48-byte transforms and float arrays. The inspector evaluates start, midpoint and end poses. The layout was checked against the 15 uploaded MVC entries; the C++ reader has not yet been run against those files. No binding map, root motion, event processing, or engine integration. Synthetic regression tests added. No user assets committed.
+
+## v0.10.21 — offline interleaved reader regression
+Reject nonempty serialized array pointer fields and test duplicate fixups and successful recovery with valid input. No runtime changes. Real corpus decoding remains unverified; no claim of skeleton mapping, extracted motion or annotation support. ALE-only packaging retained.

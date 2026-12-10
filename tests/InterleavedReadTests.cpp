@@ -20,5 +20,13 @@ int main(){
     if(ale::ReadInterleavedPose(b,v))return 3;
     v.pointers[0].target=128;put(0x40,3u);
     if(!ale::ReadInterleavedPose(b,v)){/* third zero quaternion rejected */}else return 4;
+    put(0x40,2u);
+    v.pointers.push_back({0x38,128});
+    if(ale::ReadInterleavedPose(b,v))return 5;
+    v.pointers.pop_back();
+    put(0x38,std::uint64_t{1});
+    if(ale::ReadInterleavedPose(b,v))return 6;
+    put(0x38,std::uint64_t{0});
+    if(!ale::ReadInterleavedPose(b,v))return 7;
     return 0;
 }
