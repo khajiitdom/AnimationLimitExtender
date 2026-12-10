@@ -3,6 +3,7 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: windows-2022
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -35,7 +36,38 @@ jobs:
           @('[Experimental]', 'EnableActivationObserver=1', 'EnableLoaderObserver=0', 'EnableRegistrationProbe=1', 'EnableNativeQueueProbe=1') | Set-Content package/SKSE/Plugins/AnimationLimitExtender.ini -Encoding ascii
           @("commit=$env:GITHUB_SHA", "version=$version", "dllSha256=$((Get-FileHash $dll -Algorithm SHA256).Hash)") | Set-Content package/build-info.txt -Encoding ascii
           @('[General]', 'modid=0', "version=$version", 'newestVersion=', 'category=""', 'installationFile=Animation Limit Extender.zip', 'repository=') | Set-Content package/meta.ini -Encoding ascii
+      - uses: actions/checkout@v4
+        with:
+          repository: ersh1/OpenAnimationReplacer
+          ref: f4e7688b065175aff70aa523073857911e15aca3
+          path: oar
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply ALE adapter
+        shell: pwsh
+        run: python integrations/oar/apply.py oar
+      - uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: '${{ runner.workspace }}/b/vcpkg'
+          vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
+          vcpkgJsonGlob: './oar/vcpkg.json'
+      - name: Configure
+        working-directory: oar
+        run: cmake --preset github-actions
+      - name: Build
+        working-directory: oar
+        run: cmake --build build --config Release
+      - name: Include experimental companion
+        shell: pwsh
+        run: |
+          $dest = 'package/Experimental OAR Companion'
+          New-Item -ItemType Directory -Force $dest
+          Copy-Item oar/build/src/Release/OpenAnimationReplacer.dll $dest -ErrorAction Stop
+          Copy-Item oar/build/src/Release/OpenAnimationReplacer.pdb $dest -ErrorAction Stop
+          @('EXPERIMENTAL - NOT FOR NORMAL INSTALLATION', 'Keep original OAR installed. This companion is for isolated development tests only.', 'Do not copy the companion into SKSE/Plugins unless explicitly conducting a test.', 'Upstream commit: f4e7688b065175aff70aa523073857911e15aca3') | Set-Content "$dest/README.txt" -Encoding ascii
+          "oarCompanionSha256=$((Get-FileHash "$dest/OpenAnimationReplacer.dll" -Algorithm SHA256).Hash)" | Add-Content package/build-info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Animation Limit Extender
           path: package/
+          if-no-files-found: error

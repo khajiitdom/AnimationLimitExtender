@@ -229,3 +229,6 @@ Adds a reusable heap-stable, non-executable control preparation view retaining t
 
 ## v0.10.10 — companion build gate
 Separate Windows CI builds the modified OAR source at pinned upstream f4e7688b065175aff70aa523073857911e15aca3, using upstream preset and vcpkg baseline. The companion is experimental and must not replace stock OAR on a production profile. ALE playback remains disabled. This version intentionally prioritizes compiling both sides before further native execution changes; no new decoder or playback feature.
+
+### Unified build packaging
+One Build workflow compiles and tests ALE, then compiles the pinned experimental OAR companion. The single Animation Limit Extender artifact contains ALE in SKSE/Plugins and the companion in a separate Experimental OAR Companion folder. Keep stock OAR for normal use; companion compilation is not playback validation.
