@@ -241,3 +241,6 @@ The default Build workflow builds and packages ALE only. The experimental OAR ad
 
 ## v0.10.13 — standalone scalar spline evaluator
 Adds an engine-independent de Boor evaluator for already-decoded scalar spline control points and knots, with finite-value, domain, degree and ordering checks. Tests cover linear, quadratic, repeated knots, endpoints and malformed input. This is not a Havok bitstream decoder, does not sample HKX assets directly and is not wired to native playback. ALE-only packaging remains unchanged.
+
+## v0.10.14 — portable decoded pose sampling
+Adds decoded scalar curves, reference-pose fallback, translation/scale/rotation evaluation, robust quaternion normalization and multi-track pose/float sampling. Synthetic tests cover endpoints, missing rotation channels, zero quaternions and invalid time. Component-wise quaternion spline plus normalization is a portable prototype, not verified Havok interpolation equivalence. Compressed HKX decoding, skeleton mapping and live graph integration remain unimplemented. No runtime hook changes; original OAR and ALE-only packaging remain the target.
