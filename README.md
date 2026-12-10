@@ -274,3 +274,6 @@ Classifies structural validation failures without relaxing runtime acceptance. I
 
 ## v0.10.24 — offline skeleton pose mapping
 Adds a portable track-to-bone mapping resolver: explicit unique in-range indices, or identity mapping only with confirmed bone order and equal track/bone count. Inspector labels omitted maps as skeleton-unverified. Runtime binding and control acceptance unchanged; stage 168/170 remain unresolved. Synthetic tests include 97-track identity, mismatched skeleton size, and explicit mappings.
+
+## v0.10.25 — offline skeleton-local pose assembly
+Maps sampled transforms to target bones and preserves reference transforms for unanimated bones. Tests connect interleaved sampling to explicit reordered mappings and confirmed 97-track identity mappings, including invalid values and duplicate indices. Float tracks remain in source order. Runtime binding acceptance and live playback remain unchanged; no game skeleton compatibility claimed.
