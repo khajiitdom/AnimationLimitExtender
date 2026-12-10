@@ -1,0 +1,46 @@
+name: Build experimental OAR companion
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'integrations/oar/**'
+      - '.github/workflows/oar-companion.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ale
+      - uses: actions/checkout@v4
+        with:
+          repository: ersh1/OpenAnimationReplacer
+          ref: f4e7688b065175aff70aa523073857911e15aca3
+          path: oar
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply ALE adapter
+        shell: pwsh
+        run: python ale/integrations/oar/apply.py oar
+      - uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: '${{ runner.workspace }}/b/vcpkg'
+          vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
+          vcpkgJsonGlob: './oar/vcpkg.json'
+      - name: Configure
+        working-directory: oar
+        run: cmake --preset github-actions
+      - name: Build
+        working-directory: oar
+        run: cmake --build build --config Release
+      - name: Upload experimental companion
+        uses: actions/upload-artifact@v4
+        with:
+          name: OAR-ALE-experimental-companion
+          if-no-files-found: error
+          path: |
+            oar/build/src/Release/OpenAnimationReplacer.dll
+            oar/build/src/Release/OpenAnimationReplacer.pdb

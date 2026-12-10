@@ -226,3 +226,6 @@ Catalog and rejected payload resolution now share structural spline/binding vali
 
 ## v0.10.9 — isolated control preparation
 Adds a reusable heap-stable, non-executable control preparation view retaining the checked binding lease and owned arrays. Stages 170/171 validate private links on catalog/rejected paths. All virtual slots remain unavailable and playbackReady is explicitly false. No compressed bitstream semantic validation or native control invocation. Existing native sampler probes remain unchanged. Added standalone ownership and invalid-range tests. Modified OAR still needs its own build; this commit does not change the adapter.
+
+## v0.10.10 — companion build gate
+Separate Windows CI builds the modified OAR source at pinned upstream f4e7688b065175aff70aa523073857911e15aca3, using upstream preset and vcpkg baseline. The companion is experimental and must not replace stock OAR on a production profile. ALE playback remains disabled. This version intentionally prioritizes compiling both sides before further native execution changes; no new decoder or playback feature.
