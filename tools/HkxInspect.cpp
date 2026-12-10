@@ -7,6 +7,7 @@
 #include "SplinePoseBinding.h"
 #include "SkeletonRead.h"
 #include "PoseComparison.h"
+#include "SplinePlayback.h"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -77,7 +78,7 @@ int main(int argc,char** argv){
             <<" floatSlots="<<target->referenceFloats.size()
             <<" sourceOrderAsserted="<<confirmed<<"\n";
     }
-    std::size_t boundSampled=0,boundRejected=0;
+    std::size_t boundSampled=0,boundRejected=0,stepSampled=0,stepRejected=0;
     unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
     std::size_t splinePoseDecoded=0,splinePoseRejected=0,splineBlocksDecoded=0,splineFloatFiles=0,splineFloatSamples=0,bindingDecoded=0,bindingRejected=0;
     std::size_t referenceSamples=0,annotationFiles=0,annotationRejected=0,annotationEvents=0,annotationOutside=0,timelineEvents=0;
@@ -102,8 +103,10 @@ int main(int argc,char** argv){
             <<" interleavedObjects="<<metadata.interleaved
             <<" bindingObjects="<<metadata.binding
             <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
+        std::optional<ale::ExtractedAnnotations> annotations;
+        std::optional<ale::ExtractedReferenceFrame> ref;
         if(metadata.spline||metadata.interleaved){
-            auto annotations=ale::ReadAnnotations(bytes,parsed);
+            annotations=ale::ReadAnnotations(bytes,parsed);
             if(!annotations){++annotationRejected;std::cout<<"  annotations=unsupported\n";}
             else{
                 ++annotationFiles;
@@ -123,7 +126,7 @@ int main(int argc,char** argv){
             }
         }
         if(metadata.referenceFrame){
-            auto ref=ale::ReadReferenceFrame(bytes,parsed);
+            ref=ale::ReadReferenceFrame(bytes,parsed);
             if(!ref){++referenceRejected;std::cout<<"  referenceFrame=unsupported\n";}
             else{
                 ++referenceDecoded;referenceSamples+=ref->track.samples.size();
@@ -192,6 +195,16 @@ int main(int argc,char** argv){
             if(!clip->sample(0)||!clip->sample(clip->duration*.5)||
                !clip->sample(clip->duration))poseOK=false;
         }
+        if(poseOK&&annotations&&(!metadata.referenceFrame||ref)){
+            const auto* motion=ref?&*ref:nullptr;
+            auto firstStep=ale::AdvanceSplinePlayback(*clip,*annotations,motion,
+                0,clip->duration*.5,false);
+            auto loopStep=ale::AdvanceSplinePlayback(*clip,*annotations,motion,
+                clip->duration*.75,clip->duration*.5,true);
+            if(firstStep&&loopStep&&loopStep->loops==1)++stepSampled;
+            else ++stepRejected;
+            std::cout<<"  offlinePlaybackStep="<<(firstStep&&loopStep&&loopStep->loops==1?"sampled":"unsupported")<<"\n";
+        }else ++stepRejected;
         if(target){
             bool boundOK=poseOK&&bool(binding);
             if(boundOK)for(double time:{0.,clip->duration*.5,clip->duration}){
@@ -221,6 +234,7 @@ int main(int argc,char** argv){
         <<" splineFloatFiles="<<splineFloatFiles<<" splineFloatSamples="<<splineFloatSamples
         <<" bindingDecoded="<<bindingDecoded<<" bindingRejected="<<bindingRejected
         <<" boundSampled="<<boundSampled<<" boundRejected="<<boundRejected
+        <<" stepSampled="<<stepSampled<<" stepRejected="<<stepRejected
         <<" playbackVerified=0\n";
-    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected||bindingRejected||boundRejected)?1:0;
+    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected||bindingRejected||boundRejected||stepRejected)?1:0;
 }
