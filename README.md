@@ -289,3 +289,6 @@ Imports already decoded finite four-component samples into a time-indexed track,
 
 ## v0.10.29 — binary reference-frame extraction
 Reads the x64 little-endian default reference frame through serialized file-relative links, including up/forward axes, duration and four-component samples. The local archive survey found 107 objects in 636 HKX entries, with 11,082 samples and three axis combinations. This is a layout survey, not an engine playback test. ALEHkxInspect reports extraction independently of spline/interleaved pose decoding. Raw sample deltas are not asserted to be Havok-equivalent transforms. No runtime activation change.
+
+## v0.10.30 — HKX annotation extraction and timeline connection
+Reads serialized annotation tracks and records for spline and interleaved animations. Preserves track names, raw annotation strings, original order and out-of-duration records. The archive survey (Python, 636 HKX entries) found 67,335 tracks, 47,543 annotations, 545 files with annotations, 517 files with unsorted annotations and 1,363 out-of-duration records. The explicit in-range projection stable-sorts events and connects to the existing offline timeline. No out-of-range annotation is silently clamped or discarded from the raw data. Havok dispatch and mod-specific annotation semantics are not verified. No runtime activation changes.

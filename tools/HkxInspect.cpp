@@ -3,6 +3,7 @@
 #include "InterleavedVerify.h"
 #include "AnimationClassSummary.h"
 #include "ReferenceFrameRead.h"
+#include "AnnotationRead.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,7 +12,7 @@ namespace fs=std::filesystem;
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
     unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
-    std::size_t referenceSamples=0;
+    std::size_t referenceSamples=0,annotationFiles=0,annotationRejected=0,annotationEvents=0,annotationOutside=0,timelineEvents=0;
     for(int i=1;i<argc;++i){
         const fs::path path(argv[i]);
         std::error_code ec;
@@ -33,6 +34,26 @@ int main(int argc,char** argv){
             <<" interleavedObjects="<<metadata.interleaved
             <<" bindingObjects="<<metadata.binding
             <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
+        if(metadata.spline||metadata.interleaved){
+            auto annotations=ale::ReadAnnotations(bytes,parsed);
+            if(!annotations){++annotationRejected;std::cout<<"  annotations=unsupported\n";}
+            else{
+                ++annotationFiles;
+                annotationEvents+=annotations->eventCount;
+                annotationOutside+=annotations->outsideDuration;
+                auto timeline=annotations->inRangeTimeline();
+                auto events=ale::CollectAnimationEvents(timeline,annotations->duration,
+                    annotations->duration,annotations->duration,true);
+                if(!events||events->size()!=timeline.size()){
+                    ++annotationRejected;
+                    std::cout<<"  annotationTimeline=unsupported\n";
+                }else timelineEvents+=events->size();
+                std::cout<<"  annotationTracks="<<annotations->tracks.size()
+                    <<" rawEvents="<<annotations->eventCount
+                    <<" outsideDuration="<<annotations->outsideDuration
+                    <<" inRangeEvents="<<timeline.size()<<"\n";
+            }
+        }
         if(metadata.referenceFrame){
             auto ref=ale::ReadReferenceFrame(bytes,parsed);
             if(!ref){++referenceRejected;std::cout<<"  referenceFrame=unsupported\n";}
@@ -79,6 +100,8 @@ int main(int argc,char** argv){
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported
         <<" decoded="<<decoded<<" referenceDecoded="<<referenceDecoded
         <<" referenceRejected="<<referenceRejected<<" referenceSamples="<<referenceSamples
-        <<" playbackVerified=0\n";
-    return (unsupported||referenceRejected)?1:0;
+        <<" annotationFiles="<<annotationFiles<<" annotationRejected="<<annotationRejected
+        <<" annotationEvents="<<annotationEvents<<" annotationOutside="<<annotationOutside
+        <<" timelineEvents="<<timelineEvents<<" playbackVerified=0\n";
+    return (unsupported||referenceRejected||annotationRejected)?1:0;
 }
