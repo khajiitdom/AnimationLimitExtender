@@ -26,7 +26,7 @@
 #include "SplineValidation.h"
 #include "CatalogBinding.h"
 #include "CatalogControlView.h"
-#include "SplinePlayback.h"
+#include "NamedSkeletonPlayback.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -69,7 +69,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.38 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.39 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3321,6 +3321,49 @@ namespace {
         }
         return payload;
     }
+    // Read only the two fixed character skeleton resource files using the
+    // same bounded resource stream API already used by HKX inspection.
+    std::optional<ale::SkeletonData> ReadCatalogSkeletonResource(const char* path){
+        std::array<unsigned char,64> header{};
+        RE::BSResourceNiBinaryStream stream(path);
+        if(!stream.good()||!stream.read(header.data(),64))return {};
+        const auto n=ale::PackU32(header.data()+20);
+        if(!n||n>32)return {};
+        std::vector<unsigned char> bytes(64+48ULL*n);
+        std::copy(header.begin(),header.end(),bytes.begin());
+        if(!stream.read(bytes.data()+64,static_cast<std::uint32_t>(bytes.size()-64)))return {};
+        const auto layout=ale::InspectPack(bytes,false);
+        if(!layout.tables||layout.extent>4*1024*1024)return {};
+        const auto prefix=bytes.size();bytes.resize(layout.extent);
+        if(bytes.size()>prefix&&!stream.read(bytes.data()+prefix,
+            static_cast<std::uint32_t>(bytes.size()-prefix)))return {};
+        return ale::ReadSkeleton(bytes,ale::InspectPack(bytes,true));
+    }
+    void SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id){
+        constexpr const char* paths[]={
+            "meshes\\actors\\character\\character assets\\skeleton.hkx",
+            "meshes\\actors\\character\\character assets female\\skeleton_female.hkx"
+        };
+        for(const auto* path:paths){
+            try{
+                auto skeleton=ReadCatalogSkeletonResource(path);
+                if(!skeleton){
+                    Log("HKX live stage 173: SKIP skeleton resource unreadable or unsupported path="+std::string(path));
+                    continue;
+                }
+                const auto evidence=ale::CheckSkeletonEvidence(asset,*skeleton);
+                auto step=ale::AdvanceNamedSkeletonPlayback(asset,*skeleton,0,asset.clip.duration*.5,false);
+                Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+
+                    " catalog ID="+std::to_string(id)+" path="+path+
+                    " skeleton="+skeleton->name+" bones="+std::to_string(skeleton->reference.size())+
+                    " floatSlots="+std::to_string(skeleton->referenceFloats.size())+
+                    " evidence="+ale::SkeletonEvidenceName(evidence)+
+                    "; portable pose only, no native publication");
+            }catch(const std::exception& ex){
+                Log(std::string("HKX live stage 173: INCONCLUSIVE skeleton read exception: ")+ex.what());
+            }
+        }
+    }
     void SampleCatalogOfflinePlayback(const std::shared_ptr<const CatalogPayload>& payload){
         if(!payload||!payload->offlinePlayback){
             Log("HKX live stage 172: SKIP portable decoder unavailable; native playback unchanged");
@@ -3341,6 +3384,7 @@ namespace {
             " annotations="+std::to_string(clip.annotations.eventCount)+
             " motion="+std::to_string(bool(clip.motion))+
             "; sampled privately, no skeleton or engine playback claim");
+        if(ok)SampleCatalogSkeleton(clip,payload->id);
     }
     ale::BindingLease<CatalogPayload> AcquireCatalogBinding(const std::shared_ptr<const CatalogPayload>& payload){
         if(!payload||!payload->bindingLayout)return {};
