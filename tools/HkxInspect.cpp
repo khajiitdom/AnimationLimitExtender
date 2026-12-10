@@ -1,4 +1,5 @@
 #include "CatalogBinding.h"
+#include "InterleavedRead.h"
 #include "AnimationClassSummary.h"
 #include <filesystem>
 #include <fstream>
@@ -7,7 +8,7 @@
 namespace fs=std::filesystem;
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
-    unsigned accepted=0,unsupported=0;
+    unsigned accepted=0,unsupported=0,decoded=0;
     for(int i=1;i<argc;++i){
         const fs::path path(argv[i]);
         std::error_code ec;
@@ -30,8 +31,13 @@ int main(int argc,char** argv){
             <<" bindingObjects="<<metadata.binding
             <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
         if(metadata.spline==0&&metadata.interleaved>0){
-            std::cout<<"  interleaved format recognized; decoding unsupported\n";
-            ++unsupported;continue;
+            auto clip=ale::ReadInterleavedPose(bytes,parsed);
+            if(!clip||!clip->sample(0)||!clip->sample(clip->duration/2)||!clip->sample(clip->duration)){
+                std::cout<<"  interleaved extraction unsupported\n";++unsupported;continue;
+            }
+            std::cout<<"  interleaved frames="<<clip->frames<<" tracks="<<clip->tracks
+                <<" offlineSamples=3\n";
+            ++decoded;++accepted;continue;
         }
         auto pack=ale::RelocatePack(bytes,parsed);
         if(!pack.linked){
@@ -51,6 +57,6 @@ int main(int argc,char** argv){
         ++accepted;
     }
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported
-        <<" decoded=0 playbackVerified=0\n";
+        <<" decoded="<<decoded<<" playbackVerified=0\n";
     return unsupported?1:0;
 }

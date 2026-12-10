@@ -259,3 +259,6 @@ Offline Python metadata inspection of user-supplied BFCO Framework 3.100.3 and M
 
 ## v0.10.19 — portable interleaved frame sampling
 Adds frame-major decoded transform and float sampling with linear translation/scale interpolation and normalized shortest-arc quaternion SLERP. Tests cover multiple tracks and frames, endpoints, antipodal rotations and invalid frame data. This consumes decoded frames only; serialized HKX extraction and equivalence with Havok are not implemented. No game integration or combat compatibility claims. ALE-only workflow retained.
+
+## v0.10.20 — offline interleaved HKX extraction
+Adds a bounded reader for the observed type-1 interleaved layout, with frame-major 48-byte transforms and float arrays. The inspector evaluates start, midpoint and end poses. The layout was checked against the 15 uploaded MVC entries; the C++ reader has not yet been run against those files. No binding map, root motion, event processing, or engine integration. Synthetic regression tests added. No user assets committed.

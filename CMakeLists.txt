@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.19 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.20 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -107,3 +107,7 @@ add_test(NAME ALEAnimationClassSummaryTests COMMAND ALEAnimationClassSummaryTest
 add_executable(ALEInterleavedPoseTests tests/InterleavedPoseTests.cpp)
 target_include_directories(ALEInterleavedPoseTests PRIVATE src)
 add_test(NAME ALEInterleavedPoseTests COMMAND ALEInterleavedPoseTests)
+
+add_executable(ALEInterleavedReadTests tests/InterleavedReadTests.cpp)
+target_include_directories(ALEInterleavedReadTests PRIVATE src)
+add_test(NAME ALEInterleavedReadTests COMMAND ALEInterleavedReadTests)
