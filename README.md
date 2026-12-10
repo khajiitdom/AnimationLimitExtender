@@ -256,3 +256,6 @@ Inspected 93 user-provided animation files (87 distinct SHA-256 digests): 74 idl
 
 ## v0.10.18 — BFCO corpus format coverage
 Offline Python metadata inspection of user-supplied BFCO Framework 3.100.3 and MVC archives found 543 HKX entries, 414 unique SHA-256 digests, 528 single-spline animations (all type 5), and 15 interleaved uncompressed animations. 57 spline entries have four float tracks; 92 spline entries have an animated reference frame object. All 528 spline entries contain annotation track arrays; active annotation events were not counted. 527 have omitted transform maps, one has an explicit 99-entry map. ALEHkxInspect now reports object class counts and explicitly recognizes unsupported interleaved animation. No decoder, root motion, annotation dispatch, or runtime compatibility is certified. User assets not committed. ALE-only workflow unchanged.
+
+## v0.10.19 — portable interleaved frame sampling
+Adds frame-major decoded transform and float sampling with linear translation/scale interpolation and normalized shortest-arc quaternion SLERP. Tests cover multiple tracks and frames, endpoints, antipodal rotations and invalid frame data. This consumes decoded frames only; serialized HKX extraction and equivalence with Havok are not implemented. No game integration or combat compatibility claims. ALE-only workflow retained.
