@@ -7,7 +7,7 @@ namespace ale {
 // https://github.com/BadDogSkyrim/PyNifly/blob/main/docs/hkx_animation_format.md
 // https://github.com/Meowmaritus/MVDX2/blob/master/MVDX2/Havok/SplineCompressedAnimation.cs
 // Independent implementation using ALE's existing spline evaluator.
-// Float tracks, native engine semantics and unsupported quaternion encodings
+// Native engine semantics and unsupported quaternion encodings
 // are not silently substituted.
 class SplineBlockReader {
     std::span<const unsigned char> data;
@@ -139,5 +139,30 @@ inline std::optional<DecodedPoseClip> DecodeSplineTransformBlock(
     }
     if(r.remaining()>15)return {};
     return out;
+}
+ // Decode the complete block for the static float-mask layout observed in
+ // the supplied Skyrim BFCO corpus. Preserve constant float channels as
+ // degree-zero curves over the block's frame domain.
+inline std::optional<DecodedPoseClip> DecodeSplineBlock(
+    std::span<const unsigned char> data,std::size_t tracks,std::size_t floatTracks,
+    std::size_t mask,std::size_t floatOffset,double lastFrame){
+    if(!tracks||tracks>4096||floatTracks>4096||
+       mask<tracks*4+floatTracks||mask>data.size())return {};
+    if(!floatTracks)return DecodeSplineTransformBlock(data,tracks,mask,lastFrame);
+    if(floatOffset<mask||floatOffset>data.size()||floatOffset%4||
+       floatTracks*4>data.size()-floatOffset)return {};
+    auto clip=DecodeSplineTransformBlock(data.first(floatOffset),tracks,mask,lastFrame);
+    if(!clip)return {};
+    SplineBlockReader reader(data,floatOffset);
+    clip->floats.reserve(floatTracks);
+    for(std::size_t i=0;i<floatTracks;++i){
+        // Only mask 0x03 is certified by the supplied samples.
+        if(data[tracks*4+i]!=3)return {};
+        auto value=reader.real();if(!value)return {};
+        DecodedCurve c;c.degree=0;c.knots={0,lastFrame};c.controls={*value};
+        clip->floats.push_back(std::move(c));
+    }
+    if(reader.remaining()>15)return {};
+    return clip;
 }
 }
