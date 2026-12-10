@@ -283,3 +283,6 @@ Adds offline collection of already decoded annotations across forward intervals 
 
 ## v0.10.27 — rotation-aware offline reference motion
 Adds rigid-transform composition, inversion, relative displacement and single-loop motion composition using normalized quaternions and local-coordinate translation. Tests include rotated translation, inverse, loop composition and invalid values. This is portable motion math, not extraction from HKX or verified Havok/Skyrim root motion. Runtime binding and playback unchanged.
+
+## v0.10.28 — portable reference-frame sample import and evaluation
+Imports already decoded finite four-component samples into a time-indexed track, retaining unwrapped yaw and interpolating translation. Synthetic regression tests cover endpoints, interpolation and malformed values. Serialized HKX extraction and axis convention verification remain outstanding; runtime behavior unchanged.
