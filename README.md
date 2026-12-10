@@ -223,3 +223,6 @@ Adapter now carries accepted logical IDs back to SubMod and retains single-file 
 
 ## v0.10.8 — checked private binding lease
 Catalog and rejected payload resolution now share structural spline/binding validation and retained ownership. Checks section-local ranges, relocated pointer equality, alignment, frame timing, compressed block boundaries, explicit track map lengths. Stages 168/169 report structural lease eligibility, not playback readiness. No compressed bitstream semantic validation, skeleton compatibility, native control invocation, or graph publication. Conservative unsupported layouts are skipped. OAR adapter unchanged and unbuilt. Added standalone positive/negative binding tests; CI and runtime pending.
+
+## v0.10.9 — isolated control preparation
+Adds a reusable heap-stable, non-executable control preparation view retaining the checked binding lease and owned arrays. Stages 170/171 validate private links on catalog/rejected paths. All virtual slots remain unavailable and playbackReady is explicitly false. No compressed bitstream semantic validation or native control invocation. Existing native sampler probes remain unchanged. Added standalone ownership and invalid-range tests. Modified OAR still needs its own build; this commit does not change the adapter.

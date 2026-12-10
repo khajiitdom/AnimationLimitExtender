@@ -25,6 +25,7 @@
 #include "PackfileView.h"
 #include "SplineValidation.h"
 #include "CatalogBinding.h"
+#include "CatalogControlView.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -67,7 +68,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.8 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.9 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3360,6 +3361,11 @@ namespace {
                     " catalog binding structural lease ID="+std::to_string(id)+
                     " blocks="+std::to_string(binding?binding.layout.blocks:0)+
                     "; no decoder invocation or skeleton compatibility claim");
+                auto control=ale::CatalogControlView<CatalogPayload>::create(binding);
+                const bool prepared=control&&control->linksValid()&&!control->playbackReady();
+                Log("HKX live stage 170: "+std::string(prepared?"PASS":"SKIP")+
+                    " isolated non-executable control view ID="+std::to_string(id)+
+                    "; no native constructor or sampling");
                 Log("HKX live stage 151: SKIP unmatched payload not yet published to native control");
                 return;
             }catch(const std::exception& ex){Log(std::string("HKX catalog asset exception: ")+ex.what());}
@@ -3384,6 +3390,9 @@ namespace {
         const auto binding=ok?AcquireCatalogBinding(payload):ale::BindingLease<CatalogPayload>{};
         Log("HKX live stage 169: "+std::string(binding?"PASS":"SKIP")+
             " rejected asset structural binding lease; no native control publication");
+        auto control=ale::CatalogControlView<CatalogPayload>::create(binding);
+        Log("HKX live stage 171: "+std::string(control&&control->linksValid()&&!control->playbackReady()?"PASS":"SKIP")+
+            " rejected asset control preparation; backend readiness false");
         Log("HKX live stage 166: "+std::string(ok?"PASS":"INCONCLUSIVE")+
             " completed rejection ID="+std::to_string(r.rejectionId)+
             " inventory ID="+std::to_string(r.inventoryId)+

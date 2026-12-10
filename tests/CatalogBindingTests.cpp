@@ -1,4 +1,5 @@
 #include "CatalogBinding.h"
+#include "CatalogControlView.h"
 #include <cassert>
 struct Payload{ale::PackRelocated pack;};
 int main(){
@@ -26,5 +27,12 @@ int main(){
     auto owner=std::make_shared<Payload>();owner->pack=std::move(p);
     BindingLease<Payload> lease{owner,*valid};owner.reset();
     if(!lease||lease.owner->pack.bytes.size()!=1024)return 6;
+    auto control=CatalogControlView<Payload>::create(lease);
+    if(!control||!control->linksValid()||control->playbackReady())return 7;
+    lease={};
+    if(!control->linksValid()||!control->lease().owner)return 8;
+    auto bad=control->lease();
+    bad.layout.compressed=bad.owner->pack.bytes.size();
+    if(CatalogControlView<Payload>::create(bad))return 9;
     return 0;
 }
