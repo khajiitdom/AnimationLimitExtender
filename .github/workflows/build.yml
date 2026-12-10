@@ -36,6 +36,11 @@ jobs:
           @('[Experimental]', 'EnableActivationObserver=1', 'EnableLoaderObserver=0', 'EnableRegistrationProbe=1', 'EnableNativeQueueProbe=1') | Set-Content package/SKSE/Plugins/AnimationLimitExtender.ini -Encoding ascii
           @("commit=$env:GITHUB_SHA", "version=$version", "dllSha256=$((Get-FileHash $dll -Algorithm SHA256).Hash)") | Set-Content package/build-info.txt -Encoding ascii
           @('[General]', 'modid=0', "version=$version", 'newestVersion=', 'category=""', 'installationFile=Animation Limit Extender.zip', 'repository=') | Set-Content package/meta.ini -Encoding ascii
+      - name: Include offline inspector
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package/Tools
+          Copy-Item build/Release/ALEHkxInspect.exe package/Tools/ -ErrorAction Stop
       - uses: actions/upload-artifact@v4
         with:
           name: Animation Limit Extender

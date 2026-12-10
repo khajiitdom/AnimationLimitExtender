@@ -247,3 +247,6 @@ Adds decoded scalar curves, reference-pose fallback, translation/scale/rotation 
 
 ## v0.10.15 — portable quantized curve decoding
 Adds uniform unsigned 8/16-bit little-endian scalar dequantization with explicit metadata, knot validation and integration tests using DecodedPoseClip. Synthetic fixtures only; no claim of Havok compressed format compatibility or live playback. ALE-only build retained.
+
+## v0.10.16 — offline HKX corpus inspection
+Adds ALEHkxInspect, a standalone read-only command-line utility for local HKX files. Run `ALEHkxInspect.exe file.hkx` to report supported structural layout, timing and track metadata without launching Skyrim. Unsupported layouts are not necessarily corrupt. The inspector does not decode compressed samples or prove playback. No OAR changes.

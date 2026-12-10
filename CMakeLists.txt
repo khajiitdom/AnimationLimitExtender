@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.15 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.16 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -96,3 +96,6 @@ add_test(NAME ALEDecodedPoseTests COMMAND ALEDecodedPoseTests)
 add_executable(ALEUniformCurveTests tests/UniformCurveTests.cpp)
 target_include_directories(ALEUniformCurveTests PRIVATE src)
 add_test(NAME ALEUniformCurveTests COMMAND ALEUniformCurveTests)
+
+add_executable(ALEHkxInspect tools/HkxInspect.cpp)
+target_include_directories(ALEHkxInspect PRIVATE src)
