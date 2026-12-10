@@ -244,3 +244,6 @@ Adds an engine-independent de Boor evaluator for already-decoded scalar spline c
 
 ## v0.10.14 — portable decoded pose sampling
 Adds decoded scalar curves, reference-pose fallback, translation/scale/rotation evaluation, robust quaternion normalization and multi-track pose/float sampling. Synthetic tests cover endpoints, missing rotation channels, zero quaternions and invalid time. Component-wise quaternion spline plus normalization is a portable prototype, not verified Havok interpolation equivalence. Compressed HKX decoding, skeleton mapping and live graph integration remain unimplemented. No runtime hook changes; original OAR and ALE-only packaging remain the target.
+
+## v0.10.15 — portable quantized curve decoding
+Adds uniform unsigned 8/16-bit little-endian scalar dequantization with explicit metadata, knot validation and integration tests using DecodedPoseClip. Synthetic fixtures only; no claim of Havok compressed format compatibility or live playback. ALE-only build retained.
