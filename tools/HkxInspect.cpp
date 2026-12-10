@@ -4,7 +4,7 @@
 #include "AnimationClassSummary.h"
 #include "ReferenceFrameRead.h"
 #include "AnnotationRead.h"
-#include "SplineBlockDecode.h"
+#include "SplineClip.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -97,26 +97,23 @@ int main(int argc,char** argv){
             <<" layout=accepted\n";
         if(layout->implicitTransformMap)
             std::cout<<"  skeletonMapping=unverified (omitted map; bone order must be confirmed)\n";
-        bool poseOK=true;
+        auto clip=ale::ReadSplineClip(pack,parsed);
+        bool poseOK=bool(clip);
         std::size_t clipFloatSamples=0;
-        const auto maxFrames=ale::PackU32(pack.bytes.data()+pack.animation+0x40);
-        for(std::uint32_t i=0;i<layout->blocks;++i){
-            const auto begin=ale::PackU32(pack.bytes.data()+layout->blockOffsets+4ULL*i);
-            const auto end=i+1<layout->blocks?
-                ale::PackU32(pack.bytes.data()+layout->blockOffsets+4ULL*(i+1)):layout->compressedBytes;
-            const auto transformEnd=pack.floatTracks?
-                ale::PackU32(pack.bytes.data()+layout->floatOffsets+4ULL*i):end-begin;
-            const auto firstFrame=std::uint64_t(i)*(maxFrames-1);
-            const auto lastFrame=std::min<std::uint64_t>(maxFrames-1,layout->frames-1-firstFrame);
-            auto block=ale::DecodeSplineBlock(
-                std::span<const unsigned char>(bytes.data()+layout->compressed+begin,end-begin),
-                pack.tracks,pack.floatTracks,layout->mask,transformEnd,double(lastFrame));
-            if(!block||!block->sample(0)||!block->sample(double(lastFrame)*.5)||
-               !block->sample(double(lastFrame))){
-                poseOK=false;std::cout<<"  splineTransformBlock="<<i<<" unsupported\n";break;
+        if(clip){
+            for(std::size_t i=0;i<clip->blocks.size();++i){
+                const auto& block=clip->blocks[i];
+                if(!block.sample(0)||!block.sample(block.duration*.5)||!block.sample(block.duration)){
+                    poseOK=false;break;
+                }
+                ++splineBlocksDecoded;
+                clipFloatSamples+=block.floats.size()*3;
+                const double frame=double(i)*(clip->maxFrames-1);
+                const double time=clip->duration*(frame/(clip->frames-1));
+                if(!clip->sample(time)){poseOK=false;break;}
             }
-            ++splineBlocksDecoded;
-            clipFloatSamples+=block->floats.size()*3;
+            if(!clip->sample(0)||!clip->sample(clip->duration*.5)||
+               !clip->sample(clip->duration))poseOK=false;
         }
         if(poseOK){
             ++splinePoseDecoded;
