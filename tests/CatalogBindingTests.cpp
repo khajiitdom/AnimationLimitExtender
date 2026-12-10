@@ -41,9 +41,14 @@ int main(){
     auto bad=control->lease();
     bad.layout.compressed=bad.owner->pack.bytes.size();
     if(CatalogControlView<Payload>::create(bad))return 9;
+    std::weak_ptr<const Payload> lifetime=control->lease().owner;
+    bad={};
     auto second=CatalogControlView<Payload>::create(control->lease());
     if(!second||!second->linksValid())return 13;
     control.reset();
     if(!second->linksValid()||second->playbackReady())return 14;
+    if(lifetime.expired())return 15;
+    second.reset();
+    if(!lifetime.expired())return 16;
     return 0;
 }

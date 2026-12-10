@@ -235,3 +235,6 @@ One Build workflow compiles and tests ALE, then compiles the pinned experimental
 
 ## v0.10.11 — structural range and lifetime regression checks
 Reject overlapping binding, animation, map, offset table and compressed storage regions. Add regression tests for aliased regions and independent view lifetime after another view is destroyed. Conservative supported subset only; not a bitstream decoder or playable extension. Unified build and experimental companion packaging retained.
+
+## v0.10.12 — standalone packaging and ownership regression
+The default Build workflow builds and packages ALE only. The experimental OAR adapter source remains a research reference, not a shipped dependency. Stock OAR is the compatibility target; playable overflow is not yet demonstrated. Add final-owner release regression coverage for the private catalog control view. No native execution or hook changes.
