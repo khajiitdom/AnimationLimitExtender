@@ -6,12 +6,56 @@
 #include "AnnotationRead.h"
 #include "SplinePoseBinding.h"
 #include "SkeletonRead.h"
+#include "PoseComparison.h"
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <vector>
 namespace fs=std::filesystem;
+// Explicitly compare an independently produced interleaved HKX of the
+// same animation, not a file inferred to match by its name.
+static int CompareFiles(int argc,char** argv){
+    if(argc!=8){
+        std::cerr<<"Usage: ALEHkxInspect --compare spline.hkx reference.hkx translationTolerance rotationDegreesTolerance scaleTolerance floatTolerance\n";return 2;
+    }
+    double tolerance[4]{};
+    for(unsigned i=0;i<4;++i){
+        char* end=nullptr;tolerance[i]=std::strtod(argv[4+i],&end);
+        if(end==argv[4+i]||*end||!std::isfinite(tolerance[i])||tolerance[i]<0)return 2;
+    }
+    auto read=[](const fs::path& path)->std::optional<std::vector<unsigned char>>{
+        std::error_code ec;const auto size=fs::file_size(path,ec);
+        if(ec||size<64||size>ale::PackMax)return {};
+        std::vector<unsigned char> b(static_cast<std::size_t>(size));
+        std::ifstream in(path,std::ios::binary);
+        if(!in.read(reinterpret_cast<char*>(b.data()),static_cast<std::streamsize>(size)))return {};
+        return b;
+    };
+    auto source=read(argv[2]),reference=read(argv[3]);
+    if(!source||!reference){std::cerr<<"Comparison input unreadable\n";return 2;}
+    auto sourceView=ale::InspectPack(*source,true);
+    auto pack=ale::RelocatePack(*source,sourceView);
+    auto clip=ale::ReadSplineClip(pack,sourceView);
+    auto expected=ale::ReadInterleavedPose(*reference,ale::InspectPack(*reference,true));
+    if(!clip||!expected){std::cerr<<"Comparison input unsupported\n";return 2;}
+    auto result=ale::CompareSplineToInterleaved(*clip,*expected);
+    if(!result){std::cerr<<"Incompatible dimensions or invalid samples\n";return 2;}
+    auto print=[](const char* name,const ale::PoseErrorPeak& peak){
+        std::cout<<name<<"="<<peak.value<<" frame="<<peak.frame<<" track="<<peak.track<<"\n";
+    };
+    std::cout<<"comparisonFrames="<<result->frames<<" tracks="<<result->tracks
+        <<" floatTracks="<<result->floatTracks<<" sourceIdentityMustBeVerifiedExternally=1\n";
+    print("maxTranslationError",result->translation);
+    print("maxRotationErrorDegrees",result->rotationDegrees);
+    print("maxScaleError",result->scale);
+    print("maxFloatError",result->floats);
+    const bool pass=result->within(tolerance[0],tolerance[1],tolerance[2],tolerance[3]);
+    std::cout<<"withinSuppliedTolerance="<<pass<<" playbackVerified=0\n";
+    return pass?0:1;
+}
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--compare")return CompareFiles(argc,argv);
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect [--skeleton file.hkx [--confirm-source-order]] <file.hkx> [file.hkx ...]\n";return 2;}
     int first=1;
     std::optional<ale::SkeletonData> target;
