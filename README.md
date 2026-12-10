@@ -271,3 +271,6 @@ Inspector compares all sampled keyframes to decoded frame data, including transl
 
 ## v0.10.23 — binding validation issue classification
 Classifies structural validation failures without relaxing runtime acceptance. Issue codes: 0 none, 1 metadata, 2 scalar mismatch, 3 timing, 4 arrays, 5 mapping, 6 overlap, 7 block range. No playback or hook changes. Regression tests cover success and timing failure.
+
+## v0.10.24 — offline skeleton pose mapping
+Adds a portable track-to-bone mapping resolver: explicit unique in-range indices, or identity mapping only with confirmed bone order and equal track/bone count. Inspector labels omitted maps as skeleton-unverified. Runtime binding and control acceptance unchanged; stage 168/170 remain unresolved. Synthetic tests include 97-track identity, mismatched skeleton size, and explicit mappings.

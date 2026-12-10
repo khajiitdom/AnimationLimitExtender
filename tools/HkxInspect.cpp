@@ -55,6 +55,8 @@ int main(int argc,char** argv){
             <<" compressedBytes="<<layout->compressedBytes
             <<" mapping="<<(layout->implicitTransformMap?"omitted":"explicit")
             <<" layout=accepted\n";
+        if(layout->implicitTransformMap)
+            std::cout<<"  skeletonMapping=unverified (omitted map; bone order must be confirmed)\n";
         ++accepted;
     }
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported
