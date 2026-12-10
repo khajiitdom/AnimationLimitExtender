@@ -277,3 +277,6 @@ Adds a portable track-to-bone mapping resolver: explicit unique in-range indices
 
 ## v0.10.25 — offline skeleton-local pose assembly
 Maps sampled transforms to target bones and preserves reference transforms for unanimated bones. Tests connect interleaved sampling to explicit reordered mappings and confirmed 97-track identity mappings, including invalid values and duplicate indices. Float tracks remain in source order. Runtime binding acceptance and live playback remain unchanged; no game skeleton compatibility claimed.
+
+## v0.10.26 — portable animation timeline and reference translation
+Adds offline collection of already decoded annotations across forward intervals and one loop boundary, preserving equal-time event order, plus translation-only reference-frame displacement across a loop. Synthetic tests cover boundaries, invalid input and displacement. No HKX annotation/reference-frame extraction, rotation-aware root motion, engine dispatch or runtime binding changes.
