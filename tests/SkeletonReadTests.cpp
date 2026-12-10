@@ -34,5 +34,15 @@ int main(){
     put(128,2u);if(ReadSkeleton(b,p))return fail(5);put(128,1u);
     p.pointers[3].target=208;if(ReadSkeleton(b,p))return fail(6);p.pointers[3].target=256;
     if(!ReadSkeleton(b,p))return fail(7);
+    s=ReadSkeleton(b,p);
+    if(!s||!ValidateSkeletonSnapshot(*s))return fail(8);
+    auto invalid=*s;invalid.parents[1]=1;
+    if(ValidateSkeletonSnapshot(invalid))return fail(9);
+    invalid=*s;invalid.boneNames.pop_back();
+    if(ValidateSkeletonSnapshot(invalid))return fail(10);
+    invalid=*s;invalid.reference[0].rotation={0,0,0,0};
+    if(ValidateSkeletonSnapshot(invalid))return fail(11);
+    invalid=*s;invalid.floatNames[0].clear();
+    if(ValidateSkeletonSnapshot(invalid))return fail(12);
     return 0;
 }

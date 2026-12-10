@@ -27,6 +27,7 @@
 #include "CatalogBinding.h"
 #include "CatalogControlView.h"
 #include "NamedSkeletonPlayback.h"
+#include "GraphSkeletonCompat.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -69,7 +70,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.39 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.40 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3339,7 +3340,88 @@ namespace {
             static_cast<std::uint32_t>(bytes.size()-prefix)))return {};
         return ale::ReadSkeleton(bytes,ale::InspectPack(bytes,true));
     }
+    // Snapshot the player graph's animation skeleton while the graph manager
+    // owns it and its update lock is held. Return only owned portable values.
+    std::optional<ale::SkeletonData> CopyGraphSkeleton(const RE::hkaSkeleton& s){
+        const auto validArray=[](const auto& a){
+            return a.size()>=0&&a.size()<=4096&&a.capacity()>=a.size()&&
+                (!a.size()||a.data()!=nullptr);
+        };
+        if(!validArray(s.bones)||!validArray(s.parentIndices)||
+           !validArray(s.referencePose)||!validArray(s.referenceFloats)||
+           !validArray(s.floatSlots)||!s.bones.size()||
+           s.bones.size()!=s.parentIndices.size()||s.bones.size()!=s.referencePose.size()||
+           s.referenceFloats.size()!=s.floatSlots.size())return {};
+        ale::SkeletonData out;
+        auto copyName=[](const RE::hkStringPtr& name,std::string& value){
+            return ReadSmallString(reinterpret_cast<std::uintptr_t>(name.c_str()),value)&&!value.empty();
+        };
+        if(!copyName(s.name,out.name))return {};
+        for(std::int32_t i=0;i<s.bones.size();++i){
+            const auto& bone=s.bones[i];
+            std::string name;
+            if(!copyName(bone.name,name))return {};
+            const auto& native=s.referencePose[i];
+            float t[4],q[4],scale[4];
+            _mm_storeu_ps(t,native.translation.quad);
+            _mm_storeu_ps(q,native.rotation.vec.quad);
+            _mm_storeu_ps(scale,native.scale.quad);
+            ale::DecodedTransform pose;
+            pose.translation={t[0],t[1],t[2]};pose.rotation={q[0],q[1],q[2],q[3]};
+            pose.scale={scale[0],scale[1],scale[2]};
+            auto normalized=ale::NormalizeQuaternion(pose.rotation);
+            if(!normalized)return {};
+            pose.rotation=*normalized;
+            out.boneNames.push_back(std::move(name));
+            out.parents.push_back(s.parentIndices[i]);
+            out.lockTranslation.push_back(bone.lockTranslation);
+            out.reference.push_back(pose);
+        }
+        for(std::int32_t i=0;i<s.floatSlots.size();++i){
+            std::string name;
+            if(!copyName(s.floatSlots[i],name))return {};
+            out.floatNames.push_back(std::move(name));
+            out.referenceFloats.push_back(s.referenceFloats[i]);
+        }
+        if(!ale::ValidateSkeletonSnapshot(out))return {};
+        return out;
+    }
+    std::optional<ale::SkeletonData> SnapshotCatalogGraphSkeleton(){
+        auto* player=RE::PlayerCharacter::GetSingleton();
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+        if(!player||!player->GetAnimationGraphManager(manager)||!manager)return {};
+        RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
+        // Catalog is for the same DefaultFemale graph selected by the
+        // existing native probe. Do not guess from unrelated graph projects.
+        for(const auto& graph:manager->graphs){
+            if(!graph||_stricmp(graph->projectName.c_str(),"DefaultFemale")!=0)continue;
+            const auto* setup=graph->characterInstance.setup.get();
+            const auto* skeleton=setup?setup->animationSkeleton.get():nullptr;
+            if(skeleton)return CopyGraphSkeleton(*skeleton);
+        }
+        return {};
+    }
     void SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id){
+        auto graphSkeleton=SnapshotCatalogGraphSkeleton();
+        const auto namedTracks=std::count_if(asset.annotations.tracks.begin(),asset.annotations.tracks.end(),
+            [](const auto& t){return !t.name.empty();});
+        if(graphSkeleton){
+            Log("HKX live stage 174: PASS graph skeleton snapshot project=DefaultFemale skeleton="+
+                graphSkeleton->name+" bones="+std::to_string(graphSkeleton->reference.size())+
+                " floatSlots="+std::to_string(graphSkeleton->referenceFloats.size())+
+                " animationTracks="+std::to_string(asset.binding.transforms)+
+                " namedTracks="+std::to_string(namedTracks)+
+                "; copied values only");
+            const auto evidence=ale::CheckSkeletonEvidence(asset,*graphSkeleton);
+            auto step=ale::AdvanceNamedSkeletonPlayback(asset,*graphSkeleton,0,asset.clip.duration*.5,false);
+            Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+
+                " catalog ID="+std::to_string(id)+" source=loaded-graph"+
+                " evidence="+ale::SkeletonEvidenceName(evidence)+
+                "; private pose only, no native publication");
+            return;
+        }
+        Log("HKX live stage 174: INCONCLUSIVE loaded DefaultFemale skeleton unavailable or invalid; resource fallback");
+
         constexpr const char* paths[]={
             "meshes\\actors\\character\\character assets\\skeleton.hkx",
             "meshes\\actors\\character\\character assets female\\skeleton_female.hkx"

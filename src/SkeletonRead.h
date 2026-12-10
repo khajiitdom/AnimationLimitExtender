@@ -13,6 +13,27 @@ struct SkeletonData {
     std::vector<DecodedTransform> reference;
     std::vector<double> referenceFloats;
 };
+
+// Shared shape/value checks for owned snapshots. Names are deliberately not
+// treated as proof of source track order.
+inline bool ValidateSkeletonSnapshot(const SkeletonData& s){
+    const auto n=s.reference.size();
+    if(s.name.empty()||!n||n>4096||s.boneNames.size()!=n||
+       s.parents.size()!=n||s.lockTranslation.size()!=n||
+       s.referenceFloats.size()>4096||s.floatNames.size()!=s.referenceFloats.size())return false;
+    for(std::size_t i=0;i<n;++i){
+        if(s.boneNames[i].empty()||s.parents[i]<-1||
+           (s.parents[i]>=0&&std::size_t(s.parents[i])>=i))return false;
+        const auto& t=s.reference[i];
+        for(double v:t.translation)if(!std::isfinite(v))return false;
+        for(double v:t.scale)if(!std::isfinite(v))return false;
+        if(!NormalizeQuaternion(t.rotation))return false;
+    }
+    for(std::size_t i=0;i<s.floatNames.size();++i)
+        if(s.floatNames[i].empty()||!std::isfinite(s.referenceFloats[i]))return false;
+    return true;
+}
+
 inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
     const PackView& view){
     if(!view.fixups||view.extent!=bytes.size())return {};
