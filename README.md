@@ -232,3 +232,6 @@ Separate Windows CI builds the modified OAR source at pinned upstream f4e7688b06
 
 ### Unified build packaging
 One Build workflow compiles and tests ALE, then compiles the pinned experimental OAR companion. The single Animation Limit Extender artifact contains ALE in SKSE/Plugins and the companion in a separate Experimental OAR Companion folder. Keep stock OAR for normal use; companion compilation is not playback validation.
+
+## v0.10.11 — structural range and lifetime regression checks
+Reject overlapping binding, animation, map, offset table and compressed storage regions. Add regression tests for aliased regions and independent view lifetime after another view is destroyed. Conservative supported subset only; not a bitstream decoder or playable extension. Unified build and experimental companion packaging retained.

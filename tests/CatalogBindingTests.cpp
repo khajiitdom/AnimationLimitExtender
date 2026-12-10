@@ -24,6 +24,13 @@ int main(){
     put(0x50,0.0f);if(CheckBindingLayout(p,view))return 3;put(0x50,1.0f);
     put(192+0x20,std::uintptr_t{0});if(CheckBindingLayout(p,view))return 4;link(192+0x20,320);
     view.sections[0].local=400;if(CheckBindingLayout(p,view))return 5;view.sections[0].local=1024;
+    link(0x68,336);
+    if(CheckBindingLayout(p,view))return 10;
+    link(0x68,352);
+    link(192+0x20,384);
+    if(CheckBindingLayout(p,view))return 11;
+    link(192+0x20,320);
+    if(!CheckBindingLayout(p,view))return 12;
     auto owner=std::make_shared<Payload>();owner->pack=std::move(p);
     BindingLease<Payload> lease{owner,*valid};owner.reset();
     if(!lease||lease.owner->pack.bytes.size()!=1024)return 6;
@@ -34,5 +41,9 @@ int main(){
     auto bad=control->lease();
     bad.layout.compressed=bad.owner->pack.bytes.size();
     if(CatalogControlView<Payload>::create(bad))return 9;
+    auto second=CatalogControlView<Payload>::create(control->lease());
+    if(!second||!second->linksValid())return 13;
+    control.reset();
+    if(!second->linksValid()||second->playbackReady())return 14;
     return 0;
 }

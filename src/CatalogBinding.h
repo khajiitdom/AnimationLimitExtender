@@ -58,6 +58,25 @@ inline std::optional<BindingLayout> CheckBindingLayout(const PackRelocated& p,co
     if(p.transformMap!=p.tracks||p.floatMap!=p.floatTracks||
        !edge(p.binding+0x20,std::size_t(p.transformMap)*2,2,out.transforms)||
        !edge(p.binding+0x30,std::size_t(p.floatMap)*2,2,out.floats))return {};
+    // Separate storage regions must not overlap. This is a conservative
+    // structural check, not a compressed spline decoder.
+    struct Region { std::size_t start, size; };
+    const Region regions[]={
+        {p.animation,0xb0},{p.binding,0x48},
+        {out.blockOffsets,std::size_t(out.blocks)*4},
+        {out.floatOffsets,std::size_t(out.blocks)*4},
+        {out.compressed,out.compressedBytes},
+        {out.transforms,std::size_t(p.transformMap)*2},
+        {out.floats,std::size_t(p.floatMap)*2}
+    };
+    for(std::size_t i=0;i<7;++i){
+        if(!regions[i].size)continue;
+        for(std::size_t j=i+1;j<7;++j){
+            if(!regions[j].size)continue;
+            const auto& x=regions[i];const auto& y=regions[j];
+            if(x.start<y.start+y.size&&y.start<x.start+x.size)return {};
+        }
+    }
     for(std::uint32_t i=0;i<out.blocks;++i){
         const auto begin=PackU32(p.bytes.data()+out.blockOffsets+4ULL*i);
         const auto end=i+1<out.blocks?PackU32(p.bytes.data()+out.blockOffsets+4ULL*(i+1)):out.compressedBytes;
