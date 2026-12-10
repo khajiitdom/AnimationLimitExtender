@@ -39,5 +39,31 @@ int main(){
     if(AdvanceSplinePlayback(clip,a,&m,0,.5,false,&binding,&skeleton,false))return fail(8);
     step=AdvanceSplinePlayback(clip,a,&m,0,.5,false,&binding,&skeleton,true);
     if(!step||step->pose.transforms[0].translation[0]!=.5)return fail(9);
+    PreparedSplinePlayback prepared{clip,binding,a,m};
+    auto owned=prepared.advance(1.5,1,true);
+    if(!owned||owned->loops!=1||owned->events.size()!=3||
+       owned->pose.transforms[0].translation[0]!=.5)return fail(10);
+    // Serialized source fixture: one spline block with one identity track
+    // and no annotation tracks or extracted motion.
+    std::vector<unsigned char> bytes(1024);
+    PackView view;view.fixups=true;view.extent=bytes.size();
+    view.sections.push_back({"data",0,1024,1024,1024,1024,1024,1024});
+    view.objects={{0,"hkaSplineCompressedAnimation"},{192,"hkaAnimationBinding"}};
+    auto put=[&](std::size_t o,auto v){std::memcpy(bytes.data()+o,&v,sizeof(v));};
+    put(0x10,5u);put(0x14,1.f);put(0x18,1u);
+    put(0x38,2u);put(0x3c,1u);put(0x40,2u);put(0x44,4u);
+    put(0x48,1.f);put(0x4c,1.f);put(0x50,1.f);
+    put(0x60,1u);put(0x70,1u);put(0xa0,16u);
+    view.pointers={{192+0x18,0},{0x58,336},{0x68,352},{0x98,384}};
+    auto pack=RelocatePack(bytes,view);
+    auto asset=PrepareSplinePlayback(bytes,view,pack);
+    if(!asset||!asset->binding.transformMap.empty()||asset->motion||
+       !asset->annotations.tracks.empty())return fail(11);
+    auto sampled=asset->advance(0,.5,false);
+    if(!sampled||sampled->pose.transforms.size()!=1||
+       sampled->pose.transforms[0].rotation!=Quaternion{0,0,0,1})return fail(12);
+    // Decoded asset owns its values independently of serialized storage.
+    bytes.clear();pack=PackRelocated{};view=PackView{};
+    if(!asset->advance(.75,.5,true))return fail(13);
     return 0;
 }

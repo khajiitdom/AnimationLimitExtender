@@ -75,4 +75,38 @@ inline std::optional<SplinePlaybackStep> AdvanceSplinePlayback(
     }
     return out;
 }
+ // Own the decoded portable clip and source metadata as one independent
+ // asset. No native animation objects or native ownership are created.
+struct PreparedSplinePlayback {
+    SplineClip clip;
+    SplinePoseBinding binding;
+    ExtractedAnnotations annotations;
+    std::optional<ExtractedReferenceFrame> motion;
+    std::optional<SplinePlaybackStep> advance(double from,double elapsed,bool looping)const{
+        return AdvanceSplinePlayback(clip,annotations,motion?&*motion:nullptr,
+            from,elapsed,looping);
+    }
+};
+inline std::optional<PreparedSplinePlayback> PrepareSplinePlayback(
+    const std::vector<unsigned char>& original,const PackView& parsed,
+    const PackRelocated& pack){
+    if(!parsed.fixups||original.size()!=parsed.extent||
+       original.size()!=pack.bytes.size())return {};
+    auto binding=ReadSplinePoseBinding(pack,parsed);
+    auto clip=ReadSplineClip(pack,parsed);
+    auto annotations=ReadAnnotations(original,parsed);
+    if(!binding||!clip||!annotations||annotations->duration!=clip->duration)return {};
+    std::optional<ExtractedReferenceFrame> motion;
+    const auto referenceCount=std::count_if(parsed.objects.begin(),parsed.objects.end(),
+        [](const auto& o){return o.name=="hkaDefaultAnimatedReferenceFrame";});
+    // An unknown extracted-motion class must not be treated as absent.
+    const bool hasMotion=pack.edges.contains(pack.animation+0x20);
+    if(hasMotion||referenceCount){
+        if(!hasMotion||referenceCount!=1)return {};
+        motion=ReadReferenceFrame(original,parsed);
+        if(!motion)return {};
+    }
+    return PreparedSplinePlayback{std::move(*clip),std::move(*binding),
+        std::move(*annotations),std::move(motion)};
+}
 }

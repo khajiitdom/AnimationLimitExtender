@@ -26,6 +26,7 @@
 #include "SplineValidation.h"
 #include "CatalogBinding.h"
 #include "CatalogControlView.h"
+#include "SplinePlayback.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -68,7 +69,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.37 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.38 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3270,6 +3271,7 @@ namespace {
         std::uint32_t id=0;
         ale::PackRelocated pack;
         std::optional<ale::BindingLayout> bindingLayout;
+        std::optional<ale::PreparedSplinePlayback> offlinePlayback;
     };
     std::mutex catalogPayloadMutex;
     std::shared_ptr<const CatalogPayload> catalogPayload;
@@ -3311,7 +3313,34 @@ namespace {
         payload->bindingLayout=ale::CheckBindingLayout(payload->pack,parsed,ale::BindingLayoutPolicy::ExplicitOnly,&layoutIssue);
         if(!payload->bindingLayout)Log("Catalog binding rejected: issue="+std::to_string(static_cast<unsigned>(layoutIssue))+
             " transformMap="+std::to_string(payload->pack.transformMap)+" tracks="+std::to_string(payload->pack.tracks));
+        // Decode only this resolved loose asset, never the entire catalog.
+        // Keep the existing native-layout policy independent of this path.
+        if(payload->pack.type==5){
+            try{payload->offlinePlayback=ale::PrepareSplinePlayback(bytes,parsed,payload->pack);}
+            catch(const std::exception& ex){Log(std::string("Catalog offline decode exception: ")+ex.what());}
+        }
         return payload;
+    }
+    void SampleCatalogOfflinePlayback(const std::shared_ptr<const CatalogPayload>& payload){
+        if(!payload||!payload->offlinePlayback){
+            Log("HKX live stage 172: SKIP portable decoder unavailable; native playback unchanged");
+            return;
+        }
+        const auto& clip=*payload->offlinePlayback;
+        auto first=clip.advance(0,clip.clip.duration*.5,false);
+        auto wrap=clip.advance(clip.clip.duration*.75,clip.clip.duration*.5,true);
+        const bool ok=first&&wrap&&wrap->loops==1&&
+            first->pose.transforms.size()==payload->pack.tracks&&
+            wrap->pose.transforms.size()==payload->pack.tracks&&
+            first->pose.floats.size()==payload->pack.floatTracks&&
+            wrap->pose.floats.size()==payload->pack.floatTracks;
+        Log("HKX live stage 172: "+std::string(ok?"PASS":"INCONCLUSIVE")+
+            " catalog ID="+std::to_string(payload->id)+
+            " portable pose tracks="+std::to_string(first?first->pose.transforms.size():0)+
+            " frames="+std::to_string(clip.clip.frames)+
+            " annotations="+std::to_string(clip.annotations.eventCount)+
+            " motion="+std::to_string(bool(clip.motion))+
+            "; sampled privately, no skeleton or engine playback claim");
     }
     ale::BindingLease<CatalogPayload> AcquireCatalogBinding(const std::shared_ptr<const CatalogPayload>& payload){
         if(!payload||!payload->bindingLayout)return {};
@@ -3369,6 +3398,7 @@ namespace {
                 Log("HKX live stage 170: "+std::string(prepared?"PASS":"SKIP")+
                     " isolated non-executable control view ID="+std::to_string(id)+
                     "; no native constructor or sampling");
+                SampleCatalogOfflinePlayback(acquired);
                 Log("HKX live stage 151: SKIP unmatched payload not yet published to native control");
                 return;
             }catch(const std::exception& ex){Log(std::string("HKX catalog asset exception: ")+ex.what());}
