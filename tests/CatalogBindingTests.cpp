@@ -1,0 +1,30 @@
+#include "CatalogBinding.h"
+#include <cassert>
+struct Payload{ale::PackRelocated pack;};
+int main(){
+    using namespace ale;
+    PackRelocated p;
+    PackView view;
+    view.fixups=true;
+    view.sections.push_back(PackSection{"data",0,1024,1024,1024,1024,1024,1024});
+    p.bytes.resize(1024);p.linked=true;p.type=3;p.tracks=1;p.transformMap=1;p.duration=1;
+    p.animation=0;p.binding=192;
+    auto put=[&](std::size_t o,auto v){std::memcpy(p.bytes.data()+o,&v,sizeof(v));};
+    auto link=[&](std::size_t o,std::size_t t){p.edges[o]=t;put(o,reinterpret_cast<std::uintptr_t>(p.bytes.data()+t));};
+    put(0x10,3u);put(0x14,1.0f);put(0x18,1u);
+    put(0x38,2u);put(0x3c,1u);put(0x40,2u);put(0x44,4u);
+    put(0x48,1.0f);put(0x4c,1.0f);put(0x50,1.0f);
+    put(0x60,1u);put(0x70,1u);put(0xa0,32u);
+    put(192+0x28,1u);
+    link(192+0x18,0);link(192+0x20,320);link(0x58,336);link(0x68,352);link(0x98,384);
+    auto valid=CheckBindingLayout(p,view);
+    if(!valid||valid->blocks!=1||valid->transforms!=320)return 1;
+    put(336,32u);if(CheckBindingLayout(p,view))return 2;put(336,0u);
+    put(0x50,0.0f);if(CheckBindingLayout(p,view))return 3;put(0x50,1.0f);
+    put(192+0x20,std::uintptr_t{0});if(CheckBindingLayout(p,view))return 4;link(192+0x20,320);
+    view.sections[0].local=400;if(CheckBindingLayout(p,view))return 5;view.sections[0].local=1024;
+    auto owner=std::make_shared<Payload>();owner->pack=std::move(p);
+    BindingLease<Payload> lease{owner,*valid};owner.reset();
+    if(!lease||lease.owner->pack.bytes.size()!=1024)return 6;
+    return 0;
+}

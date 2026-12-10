@@ -24,6 +24,7 @@
 #include "ClipSidecar.h"
 #include "PackfileView.h"
 #include "SplineValidation.h"
+#include "CatalogBinding.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -66,7 +67,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.7 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.8 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3267,6 +3268,7 @@ namespace {
         std::shared_ptr<const ProducerCatalog> catalog;
         std::uint32_t id=0;
         ale::PackRelocated pack;
+        std::optional<ale::BindingLayout> bindingLayout;
     };
     std::mutex catalogPayloadMutex;
     std::shared_ptr<const CatalogPayload> catalogPayload;
@@ -3304,7 +3306,12 @@ namespace {
             std::memcpy(&ptr,payload->pack.bytes.data()+from,sizeof(ptr));
             if(ptr!=reinterpret_cast<std::uintptr_t>(payload->pack.bytes.data()+to))return {};
         }
+        payload->bindingLayout=ale::CheckBindingLayout(payload->pack,parsed);
         return payload;
+    }
+    ale::BindingLease<CatalogPayload> AcquireCatalogBinding(const std::shared_ptr<const CatalogPayload>& payload){
+        if(!payload||!payload->bindingLayout)return {};
+        return {payload,*payload->bindingLayout};
     }
     void ProbeCatalogAsset(){
         static std::atomic<bool> attempted{false};
@@ -3348,6 +3355,11 @@ namespace {
                     acquired->pack.linked&&!acquired->pack.bytes.empty();
                 Log("HKX live stage 160: "+std::string(lease?"PASS":"INCONCLUSIVE")+
                     " retained pack lease survives cache removal; no engine ownership");
+                const auto binding=AcquireCatalogBinding(acquired);
+                Log("HKX live stage 168: "+std::string(binding?"PASS":"SKIP")+
+                    " catalog binding structural lease ID="+std::to_string(id)+
+                    " blocks="+std::to_string(binding?binding.layout.blocks:0)+
+                    "; no decoder invocation or skeleton compatibility claim");
                 Log("HKX live stage 151: SKIP unmatched payload not yet published to native control");
                 return;
             }catch(const std::exception& ex){Log(std::string("HKX catalog asset exception: ")+ex.what());}
@@ -3369,6 +3381,9 @@ namespace {
         bool current=false;
         {std::scoped_lock lock(producerMutex);current=producerCatalog==r.inventory;}
         const bool ok=current&&payload&&payload->id==r.inventoryId;
+        const auto binding=ok?AcquireCatalogBinding(payload):ale::BindingLease<CatalogPayload>{};
+        Log("HKX live stage 169: "+std::string(binding?"PASS":"SKIP")+
+            " rejected asset structural binding lease; no native control publication");
         Log("HKX live stage 166: "+std::string(ok?"PASS":"INCONCLUSIVE")+
             " completed rejection ID="+std::to_string(r.rejectionId)+
             " inventory ID="+std::to_string(r.inventoryId)+
