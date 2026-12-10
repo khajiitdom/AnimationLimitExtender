@@ -1,0 +1,104 @@
+#pragma once
+#include "PackfileView.h"
+#include "DecodedPose.h"
+namespace ale {
+// Skyrim SE hk_2010 x64 skeleton layout, documented in PyNifly:
+// https://github.com/BadDogSkyrim/PyNifly/blob/main/docs/hkx_skeleton_format.md
+// Serialized data only. No native objects or inference of source bone order.
+struct SkeletonData {
+    std::string name;
+    std::vector<std::string> boneNames,floatNames;
+    std::vector<int> parents;
+    std::vector<bool> lockTranslation;
+    std::vector<DecodedTransform> reference;
+    std::vector<double> referenceFloats;
+};
+inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
+    const PackView& view){
+    if(!view.fixups||view.extent!=bytes.size())return {};
+    auto limit=[&](std::size_t o)->std::optional<std::size_t>{
+        for(const auto& s:view.sections){
+            auto end=std::uint64_t(s.start)+s.local;
+            if(o>=s.start&&o<end&&end<=bytes.size())return std::size_t(end);
+        }
+        return {};
+    };
+    auto range=[&](std::size_t o,std::size_t n){
+        auto end=limit(o);return end&&n<=*end-o;
+    };
+    std::size_t a=0,n=0;
+    for(const auto& obj:view.objects)if(obj.name=="hkaSkeleton"){a=obj.offset;++n;}
+    if(n!=1||!range(a,120))return {};
+    std::map<std::size_t,std::size_t> links;
+    for(const auto& e:view.pointers)if(!links.emplace(e.source,e.target).second)return {};
+    auto zero=[&](std::size_t o){
+        return range(o,8)&&std::all_of(bytes.begin()+o,bytes.begin()+o+8,
+            [](unsigned char x){return x==0;});
+    };
+    auto stringAt=[&](std::size_t field)->std::optional<std::string>{
+        if(!zero(field))return {};
+        auto i=links.find(field);if(i==links.end())return {};
+        auto end=limit(i->second);if(!end)return {};
+        const auto* start=bytes.data()+i->second;
+        const auto* stop=bytes.data()+std::min(*end,i->second+4097);
+        const auto* z=std::find(start,stop,0);
+        if(z==stop||z==start)return {};
+        return std::string(reinterpret_cast<const char*>(start),reinterpret_cast<const char*>(z));
+    };
+    struct Array {std::size_t offset,count;};
+    auto array=[&](std::size_t field,std::size_t stride,std::size_t align)->std::optional<Array>{
+        if(!range(field,16)||!zero(field))return {};
+        auto count=PackU32(bytes.data()+field+8);
+        auto capacity=PackU32(bytes.data()+field+12)&0x3fffffffu;
+        auto i=links.find(field);
+        if(count>4096||capacity<count)return {};
+        if(!count)return i==links.end()?std::optional<Array>{Array{0,0}}:std::nullopt;
+        if(i==links.end()||i->second%align||!range(i->second,std::size_t(count)*stride))return {};
+        return Array{i->second,count};
+    };
+    auto name=stringAt(a+0x10);
+    auto parents=array(a+0x18,2,2),bones=array(a+0x28,16,8);
+    auto pose=array(a+0x38,48,16),floats=array(a+0x48,4,4);
+    auto slots=array(a+0x58,8,8);
+    if(!name||!parents||!bones||!pose||!floats||!slots||
+       !bones->count||parents->count!=bones->count||pose->count!=bones->count||
+       floats->count!=slots->count)return {};
+    struct Region{std::size_t start,size;};
+    const Region regions[]={{a,120},{parents->offset,parents->count*2},
+        {bones->offset,bones->count*16},{pose->offset,pose->count*48},
+        {floats->offset,floats->count*4},{slots->offset,slots->count*8}};
+    for(unsigned i=0;i<6;++i)for(unsigned j=i+1;j<6;++j)
+        if(regions[i].size&&regions[j].size&&
+           regions[i].start<regions[j].start+regions[j].size&&
+           regions[j].start<regions[i].start+regions[i].size)return {};
+    auto real=[&](std::size_t o){float v;std::memcpy(&v,bytes.data()+o,4);return double(v);};
+    SkeletonData out;out.name=std::move(*name);
+    for(std::size_t i=0;i<bones->count;++i){
+        auto bone=stringAt(bones->offset+16*i);
+        if(!bone)return {};
+        auto lock=PackU32(bytes.data()+bones->offset+16*i+8);
+        if(lock>1)return {};
+        auto off=parents->offset+2*i;
+        unsigned raw=unsigned(bytes[off])|(unsigned(bytes[off+1])<<8);
+        int parent=raw==65535?-1:int(raw);
+        if(parent!=-1&&std::size_t(parent)>=i)return {};
+        DecodedTransform t;off=pose->offset+48*i;
+        for(unsigned j=0;j<3;++j){
+            t.translation[j]=real(off+j*4);t.scale[j]=real(off+32+j*4);
+            if(!std::isfinite(t.translation[j])||!std::isfinite(t.scale[j]))return {};
+        }
+        for(unsigned j=0;j<4;++j)t.rotation[j]=real(off+16+j*4);
+        auto q=NormalizeQuaternion(t.rotation);if(!q)return {};
+        t.rotation=*q;
+        out.boneNames.push_back(std::move(*bone));out.parents.push_back(parent);
+        out.lockTranslation.push_back(lock!=0);out.reference.push_back(t);
+    }
+    for(std::size_t i=0;i<slots->count;++i){
+        auto slot=stringAt(slots->offset+8*i);
+        auto value=real(floats->offset+4*i);
+        if(!slot||!std::isfinite(value))return {};
+        out.floatNames.push_back(std::move(*slot));out.referenceFloats.push_back(value);
+    }
+    return out;
+}
+}

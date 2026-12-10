@@ -5,17 +5,39 @@
 #include "ReferenceFrameRead.h"
 #include "AnnotationRead.h"
 #include "SplinePoseBinding.h"
+#include "SkeletonRead.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <vector>
 namespace fs=std::filesystem;
 int main(int argc,char** argv){
-    if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
+    if(argc<2){std::cerr<<"Usage: ALEHkxInspect [--skeleton file.hkx [--confirm-source-order]] <file.hkx> [file.hkx ...]\n";return 2;}
+    int first=1;
+    std::optional<ale::SkeletonData> target;
+    bool confirmed=false;
+    if(std::string_view(argv[first])=="--skeleton"){
+        if(argc<4)return 2;
+        std::error_code ec;
+        const auto size=fs::file_size(argv[2],ec);
+        if(ec||size<64||size>ale::PackMax)return 2;
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+        std::ifstream file(argv[2],std::ios::binary);
+        if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return 2;
+        target=ale::ReadSkeleton(bytes,ale::InspectPack(bytes,true));
+        if(!target){std::cerr<<"Skeleton layout unsupported\n";return 2;}
+        first=3;
+        if(first<argc&&std::string_view(argv[first])=="--confirm-source-order"){confirmed=true;++first;}
+        if(first>=argc)return 2;
+        std::cout<<"targetSkeleton="<<target->name<<" bones="<<target->reference.size()
+            <<" floatSlots="<<target->referenceFloats.size()
+            <<" sourceOrderAsserted="<<confirmed<<"\n";
+    }
+    std::size_t boundSampled=0,boundRejected=0;
     unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
     std::size_t splinePoseDecoded=0,splinePoseRejected=0,splineBlocksDecoded=0,splineFloatFiles=0,splineFloatSamples=0,bindingDecoded=0,bindingRejected=0;
     std::size_t referenceSamples=0,annotationFiles=0,annotationRejected=0,annotationEvents=0,annotationOutside=0,timelineEvents=0;
-    for(int i=1;i<argc;++i){
+    for(int i=first;i<argc;++i){
         const fs::path path(argv[i]);
         std::error_code ec;
         const auto size=fs::file_size(path,ec);
@@ -126,6 +148,16 @@ int main(int argc,char** argv){
             if(!clip->sample(0)||!clip->sample(clip->duration*.5)||
                !clip->sample(clip->duration))poseOK=false;
         }
+        if(target){
+            bool boundOK=poseOK&&bool(binding);
+            if(boundOK)for(double time:{0.,clip->duration*.5,clip->duration}){
+                auto pose=ale::SampleBoundSplinePose(*clip,*binding,time,target->reference,
+                    target->referenceFloats,target->name,confirmed);
+                if(!pose){boundOK=false;break;}
+            }
+            if(boundOK)++boundSampled;else ++boundRejected;
+            std::cout<<"  targetBoundPose="<<(boundOK?"sampled":"unverified or unsupported")<<"\n";
+        }
         if(poseOK){
             ++splinePoseDecoded;
             if(pack.floatTracks)++splineFloatFiles;
@@ -144,6 +176,7 @@ int main(int argc,char** argv){
         <<" splinePoseRejected="<<splinePoseRejected<<" splineBlocksDecoded="<<splineBlocksDecoded
         <<" splineFloatFiles="<<splineFloatFiles<<" splineFloatSamples="<<splineFloatSamples
         <<" bindingDecoded="<<bindingDecoded<<" bindingRejected="<<bindingRejected
+        <<" boundSampled="<<boundSampled<<" boundRejected="<<boundRejected
         <<" playbackVerified=0\n";
-    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected||bindingRejected)?1:0;
+    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected||bindingRejected||boundRejected)?1:0;
 }
