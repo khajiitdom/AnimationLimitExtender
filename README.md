@@ -238,3 +238,6 @@ Reject overlapping binding, animation, map, offset table and compressed storage 
 
 ## v0.10.12 — standalone packaging and ownership regression
 The default Build workflow builds and packages ALE only. The experimental OAR adapter source remains a research reference, not a shipped dependency. Stock OAR is the compatibility target; playable overflow is not yet demonstrated. Add final-owner release regression coverage for the private catalog control view. No native execution or hook changes.
+
+## v0.10.13 — standalone scalar spline evaluator
+Adds an engine-independent de Boor evaluator for already-decoded scalar spline control points and knots, with finite-value, domain, degree and ordering checks. Tests cover linear, quadratic, repeated knots, endpoints and malformed input. This is not a Havok bitstream decoder, does not sample HKX assets directly and is not wired to native playback. ALE-only packaging remains unchanged.
