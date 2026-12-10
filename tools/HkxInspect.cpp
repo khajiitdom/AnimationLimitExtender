@@ -1,4 +1,5 @@
 #include "CatalogBinding.h"
+#include "AnimationClassSummary.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -22,6 +23,15 @@ int main(int argc,char** argv){
         auto parsed=ale::InspectPack(bytes,true);
         if(!parsed.fixups){
             std::cout<<path<<" : unsupported pack: "<<parsed.error<<"\n";++unsupported;continue;
+        }
+        const auto metadata=ale::SummarizeAnimationClasses(parsed);
+        std::cout<<path<<" : splineObjects="<<metadata.spline
+            <<" interleavedObjects="<<metadata.interleaved
+            <<" bindingObjects="<<metadata.binding
+            <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
+        if(metadata.spline==0&&metadata.interleaved>0){
+            std::cout<<"  interleaved format recognized; decoding unsupported\n";
+            ++unsupported;continue;
         }
         auto pack=ale::RelocatePack(bytes,parsed);
         if(!pack.linked){
