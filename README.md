@@ -280,3 +280,6 @@ Maps sampled transforms to target bones and preserves reference transforms for u
 
 ## v0.10.26 — portable animation timeline and reference translation
 Adds offline collection of already decoded annotations across forward intervals and one loop boundary, preserving equal-time event order, plus translation-only reference-frame displacement across a loop. Synthetic tests cover boundaries, invalid input and displacement. No HKX annotation/reference-frame extraction, rotation-aware root motion, engine dispatch or runtime binding changes.
+
+## v0.10.27 — rotation-aware offline reference motion
+Adds rigid-transform composition, inversion, relative displacement and single-loop motion composition using normalized quaternions and local-coordinate translation. Tests include rotated translation, inverse, loop composition and invalid values. This is portable motion math, not extraction from HKX or verified Havok/Skyrim root motion. Runtime binding and playback unchanged.
