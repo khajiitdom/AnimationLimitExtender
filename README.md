@@ -286,3 +286,6 @@ Adds rigid-transform composition, inversion, relative displacement and single-lo
 
 ## v0.10.28 — portable reference-frame sample import and evaluation
 Imports already decoded finite four-component samples into a time-indexed track, retaining unwrapped yaw and interpolating translation. Synthetic regression tests cover endpoints, interpolation and malformed values. Serialized HKX extraction and axis convention verification remain outstanding; runtime behavior unchanged.
+
+## v0.10.29 — binary reference-frame extraction
+Reads the x64 little-endian default reference frame through serialized file-relative links, including up/forward axes, duration and four-component samples. The local archive survey found 107 objects in 636 HKX entries, with 11,082 samples and three axis combinations. This is a layout survey, not an engine playback test. ALEHkxInspect reports extraction independently of spline/interleaved pose decoding. Raw sample deltas are not asserted to be Havok-equivalent transforms. No runtime activation change.

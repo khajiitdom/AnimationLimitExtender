@@ -2,6 +2,7 @@
 #include "InterleavedRead.h"
 #include "InterleavedVerify.h"
 #include "AnimationClassSummary.h"
+#include "ReferenceFrameRead.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -9,7 +10,8 @@
 namespace fs=std::filesystem;
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
-    unsigned accepted=0,unsupported=0,decoded=0;
+    unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
+    std::size_t referenceSamples=0;
     for(int i=1;i<argc;++i){
         const fs::path path(argv[i]);
         std::error_code ec;
@@ -31,6 +33,21 @@ int main(int argc,char** argv){
             <<" interleavedObjects="<<metadata.interleaved
             <<" bindingObjects="<<metadata.binding
             <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
+        if(metadata.referenceFrame){
+            auto ref=ale::ReadReferenceFrame(bytes,parsed);
+            if(!ref){++referenceRejected;std::cout<<"  referenceFrame=unsupported\n";}
+            else{
+                ++referenceDecoded;referenceSamples+=ref->track.samples.size();
+                const auto& first=ref->track.samples.front();
+                const auto& last=ref->track.samples.back();
+                std::cout<<"  referenceFrame=decoded samples="<<ref->track.samples.size()
+                    <<" up="<<ref->up[0]<<","<<ref->up[1]<<","<<ref->up[2]
+                    <<" forward="<<ref->forward[0]<<","<<ref->forward[1]<<","<<ref->forward[2]
+                    <<" rawDelta="<<last.translation[0]-first.translation[0]<<","
+                    <<last.translation[1]-first.translation[1]<<","<<last.translation[2]-first.translation[2]
+                    <<" rawAngleDelta="<<last.yaw-first.yaw<<"\n";
+            }
+        }
         if(metadata.spline==0&&metadata.interleaved>0){
             auto clip=ale::ReadInterleavedPose(bytes,parsed);
             if(!clip||!ale::VerifyInterleavedFrames(*clip)){
@@ -60,6 +77,8 @@ int main(int argc,char** argv){
         ++accepted;
     }
     std::cout<<"structuralAccepted="<<accepted<<" unsupported="<<unsupported
-        <<" decoded="<<decoded<<" playbackVerified=0\n";
-    return unsupported?1:0;
+        <<" decoded="<<decoded<<" referenceDecoded="<<referenceDecoded
+        <<" referenceRejected="<<referenceRejected<<" referenceSamples="<<referenceSamples
+        <<" playbackVerified=0\n";
+    return (unsupported||referenceRejected)?1:0;
 }
