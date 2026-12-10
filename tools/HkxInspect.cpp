@@ -4,7 +4,7 @@
 #include "AnimationClassSummary.h"
 #include "ReferenceFrameRead.h"
 #include "AnnotationRead.h"
-#include "SplineClip.h"
+#include "SplinePoseBinding.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,7 +13,7 @@ namespace fs=std::filesystem;
 int main(int argc,char** argv){
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect <file.hkx> [file.hkx ...]\n";return 2;}
     unsigned accepted=0,unsupported=0,decoded=0,referenceDecoded=0,referenceRejected=0;
-    std::size_t splinePoseDecoded=0,splinePoseRejected=0,splineBlocksDecoded=0,splineFloatFiles=0,splineFloatSamples=0;
+    std::size_t splinePoseDecoded=0,splinePoseRejected=0,splineBlocksDecoded=0,splineFloatFiles=0,splineFloatSamples=0,bindingDecoded=0,bindingRejected=0;
     std::size_t referenceSamples=0,annotationFiles=0,annotationRejected=0,annotationEvents=0,annotationOutside=0,timelineEvents=0;
     for(int i=1;i<argc;++i){
         const fs::path path(argv[i]);
@@ -97,6 +97,17 @@ int main(int argc,char** argv){
             <<" layout=accepted\n";
         if(layout->implicitTransformMap)
             std::cout<<"  skeletonMapping=unverified (omitted map; bone order must be confirmed)\n";
+        auto binding=ale::ReadSplinePoseBinding(pack,parsed);
+        if(binding){
+            ++bindingDecoded;
+            std::cout<<"  bindingSkeleton="<<binding->skeletonName
+                <<" blend="<<binding->blend<<" floatMap=";
+            for(auto slot:binding->floatMap)std::cout<<slot<<",";
+            std::cout<<" targetSkeletonVerified=0\n";
+        }else{
+            ++bindingRejected;
+            std::cout<<"  bindingMetadata=unsupported\n";
+        }
         auto clip=ale::ReadSplineClip(pack,parsed);
         bool poseOK=bool(clip);
         std::size_t clipFloatSamples=0;
@@ -132,6 +143,7 @@ int main(int argc,char** argv){
         <<" timelineEvents="<<timelineEvents<<" splinePoseDecoded="<<splinePoseDecoded
         <<" splinePoseRejected="<<splinePoseRejected<<" splineBlocksDecoded="<<splineBlocksDecoded
         <<" splineFloatFiles="<<splineFloatFiles<<" splineFloatSamples="<<splineFloatSamples
+        <<" bindingDecoded="<<bindingDecoded<<" bindingRejected="<<bindingRejected
         <<" playbackVerified=0\n";
-    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected)?1:0;
+    return (unsupported||referenceRejected||annotationRejected||splinePoseRejected||bindingRejected)?1:0;
 }
