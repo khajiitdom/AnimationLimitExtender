@@ -1,4 +1,5 @@
 #include "InterleavedRead.h"
+#include "InterleavedVerify.h"
 int main(){
     std::vector<unsigned char> b(512);
     ale::PackView v;v.fixups=true;v.extent=b.size();
@@ -28,5 +29,17 @@ int main(){
     if(ale::ReadInterleavedPose(b,v))return 6;
     put(0x38,std::uint64_t{0});
     if(!ale::ReadInterleavedPose(b,v))return 7;
+    if(!ale::VerifyInterleavedFrames(*c))return 8;
+    ale::InterleavedPoseClip multi;
+    multi.duration=2.7;multi.frames=7;multi.tracks=2;multi.floatTracks=1;
+    multi.transforms.resize(14);
+    for(std::size_t i=0;i<7;++i){
+        multi.transforms[2*i].translation[0]=double(i)*2;
+        multi.transforms[2*i+1].rotation={0,0,0,i%2?-1.0:1.0};
+        multi.floats.push_back(double(i));
+    }
+    if(!ale::VerifyInterleavedFrames(multi))return 9;
+    multi.transforms[6].rotation={0,0,0,0};
+    if(ale::VerifyInterleavedFrames(multi))return 10;
     return 0;
 }

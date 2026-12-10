@@ -265,3 +265,6 @@ Adds a bounded reader for the observed type-1 interleaved layout, with frame-maj
 
 ## v0.10.21 — offline interleaved reader regression
 Reject nonempty serialized array pointer fields and test duplicate fixups and successful recovery with valid input. No runtime changes. Real corpus decoding remains unverified; no claim of skeleton mapping, extracted motion or annotation support. ALE-only packaging retained.
+
+## v0.10.22 — full offline interleaved keyframe verification
+Inspector compares all sampled keyframes to decoded frame data, including translation, scale, quaternion orientation (sign invariant), and float tracks. Adds synthetic multi-frame regression cases. Real corpus and Havok equivalence remain unverified; no runtime changes. ALE-only packaging retained.

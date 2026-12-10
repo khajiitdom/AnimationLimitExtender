@@ -1,5 +1,6 @@
 #include "CatalogBinding.h"
 #include "InterleavedRead.h"
+#include "InterleavedVerify.h"
 #include "AnimationClassSummary.h"
 #include <filesystem>
 #include <fstream>
@@ -32,11 +33,11 @@ int main(int argc,char** argv){
             <<" referenceFrameObjects="<<metadata.referenceFrame<<"\n";
         if(metadata.spline==0&&metadata.interleaved>0){
             auto clip=ale::ReadInterleavedPose(bytes,parsed);
-            if(!clip||!clip->sample(0)||!clip->sample(clip->duration/2)||!clip->sample(clip->duration)){
+            if(!clip||!ale::VerifyInterleavedFrames(*clip)){
                 std::cout<<"  interleaved extraction unsupported\n";++unsupported;continue;
             }
             std::cout<<"  interleaved frames="<<clip->frames<<" tracks="<<clip->tracks
-                <<" offlineSamples=3\n";
+                <<" offlineSamples="<<clip->frames<<"\n";
             ++decoded;++accepted;continue;
         }
         auto pack=ale::RelocatePack(bytes,parsed);
