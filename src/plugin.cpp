@@ -70,7 +70,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.40 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.41 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3342,25 +3342,30 @@ namespace {
     }
     // Snapshot the player graph's animation skeleton while the graph manager
     // owns it and its update lock is held. Return only owned portable values.
-    std::optional<ale::SkeletonData> CopyGraphSkeleton(const RE::hkaSkeleton& s){
+    std::optional<ale::SkeletonData> CopyGraphSkeleton(const RE::hkaSkeleton& s,std::string& reason){
         const auto validArray=[](const auto& a){
             return a.size()>=0&&a.size()<=4096&&a.capacity()>=a.size()&&
                 (!a.size()||a.data()!=nullptr);
         };
+        reason="bones="+std::to_string(s.bones.size())+
+            " parents="+std::to_string(s.parentIndices.size())+
+            " referencePose="+std::to_string(s.referencePose.size())+
+            " referenceFloats="+std::to_string(s.referenceFloats.size())+
+            " floatSlots="+std::to_string(s.floatSlots.size());
         if(!validArray(s.bones)||!validArray(s.parentIndices)||
            !validArray(s.referencePose)||!validArray(s.referenceFloats)||
            !validArray(s.floatSlots)||!s.bones.size()||
            s.bones.size()!=s.parentIndices.size()||s.bones.size()!=s.referencePose.size()||
-           s.referenceFloats.size()!=s.floatSlots.size())return {};
+           s.referenceFloats.size()!=s.floatSlots.size()){reason+=" invalid-array-shape";return {};}
         ale::SkeletonData out;
         auto copyName=[](const RE::hkStringPtr& name,std::string& value){
             return ReadSmallString(reinterpret_cast<std::uintptr_t>(name.c_str()),value)&&!value.empty();
         };
-        if(!copyName(s.name,out.name))return {};
+        if(!copyName(s.name,out.name)){reason+=" invalid-skeleton-name";return {};}
         for(std::int32_t i=0;i<s.bones.size();++i){
             const auto& bone=s.bones[i];
             std::string name;
-            if(!copyName(bone.name,name))return {};
+            if(!copyName(bone.name,name)){reason+=" invalid-bone-name index="+std::to_string(i);return {};}
             const auto& native=s.referencePose[i];
             float t[4],q[4],scale[4];
             _mm_storeu_ps(t,native.translation.quad);
@@ -3370,7 +3375,7 @@ namespace {
             pose.translation={t[0],t[1],t[2]};pose.rotation={q[0],q[1],q[2],q[3]};
             pose.scale={scale[0],scale[1],scale[2]};
             auto normalized=ale::NormalizeQuaternion(pose.rotation);
-            if(!normalized)return {};
+            if(!normalized){reason+=" invalid-rotation index="+std::to_string(i);return {};}
             pose.rotation=*normalized;
             out.boneNames.push_back(std::move(name));
             out.parents.push_back(s.parentIndices[i]);
@@ -3379,30 +3384,63 @@ namespace {
         }
         for(std::int32_t i=0;i<s.floatSlots.size();++i){
             std::string name;
-            if(!copyName(s.floatSlots[i],name))return {};
+            if(!copyName(s.floatSlots[i],name)){reason+=" invalid-float-name index="+std::to_string(i);return {};}
             out.floatNames.push_back(std::move(name));
             out.referenceFloats.push_back(s.referenceFloats[i]);
         }
-        if(!ale::ValidateSkeletonSnapshot(out))return {};
+        if(!ale::ValidateSkeletonSnapshot(out)){reason+=" invalid-snapshot-values";return {};}
         return out;
     }
-    std::optional<ale::SkeletonData> SnapshotCatalogGraphSkeleton(){
+    // Select scaled first, then unscaled; the latter is diagnostic only,
+    // since it need not represent the current actor's scaled reference pose.
+    struct GraphSkeletonSnapshot {
+        std::optional<ale::SkeletonData> data;
+        std::string reason,source;
+    };
+    GraphSkeletonSnapshot SnapshotCatalogGraphSkeleton(){
+        GraphSkeletonSnapshot out;
         auto* player=RE::PlayerCharacter::GetSingleton();
         RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
-        if(!player||!player->GetAnimationGraphManager(manager)||!manager)return {};
+        if(!player){out.reason="player-unavailable";return out;}
+        if(!player->GetAnimationGraphManager(manager)||!manager){
+            out.reason="manager-unavailable";return out;
+        }
         RE::BSSpinLockGuard guard(manager->GetRuntimeData().updateLock);
-        // Catalog is for the same DefaultFemale graph selected by the
-        // existing native probe. Do not guess from unrelated graph projects.
+        out.reason="DefaultFemale-not-found";
         for(const auto& graph:manager->graphs){
             if(!graph||_stricmp(graph->projectName.c_str(),"DefaultFemale")!=0)continue;
             const auto* setup=graph->characterInstance.setup.get();
-            const auto* skeleton=setup?setup->animationSkeleton.get():nullptr;
-            if(skeleton)return CopyGraphSkeleton(*skeleton);
+            if(!setup){out.reason="setup-unavailable";continue;}
+            out.reason.clear();
+            const RE::hkaSkeleton* candidates[]={setup->animationSkeleton.get(),
+                setup->unscaledAnimationSkeleton.get()};
+            const char* names[]={"animation","unscaled"};
+            for(unsigned i=0;i<2;++i){
+                std::string detail;
+                auto result=candidates[i]?CopyGraphSkeleton(*candidates[i],detail):std::nullopt;
+                if(result){
+                    out.data=std::move(result);out.source=names[i];return out;
+                }
+                out.reason+=std::string(names[i])+":"+(candidates[i]?detail:"null")+"; ";
+            }
         }
-        return {};
+        return out;
     }
-    void SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id){
-        auto graphSkeleton=SnapshotCatalogGraphSkeleton();
+    // Main-thread-only payload and budget; input sink reads only the atomic
+    // pending flag. Retains at most one already decoded catalog asset.
+    std::shared_ptr<const CatalogPayload> pendingSkeletonPayload;
+    unsigned skeletonAttempts=0;
+    ProbeClock::time_point skeletonDeadline{};
+    ProbeClock::time_point skeletonNext{};
+    std::atomic<bool> skeletonRetryPending{false};
+    void ClearSkeletonRetry(){
+        skeletonRetryPending.store(false,std::memory_order_release);
+        pendingSkeletonPayload.reset();
+        skeletonAttempts=0;
+    }
+    bool SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id,bool fallback){
+        auto snapshot=SnapshotCatalogGraphSkeleton();
+        auto& graphSkeleton=snapshot.data;
         const auto namedTracks=std::count_if(asset.annotations.tracks.begin(),asset.annotations.tracks.end(),
             [](const auto& t){return !t.name.empty();});
         if(graphSkeleton){
@@ -3411,16 +3449,17 @@ namespace {
                 " floatSlots="+std::to_string(graphSkeleton->referenceFloats.size())+
                 " animationTracks="+std::to_string(asset.binding.transforms)+
                 " namedTracks="+std::to_string(namedTracks)+
-                "; copied values only");
+                " source="+snapshot.source+"; copied values only");
             const auto evidence=ale::CheckSkeletonEvidence(asset,*graphSkeleton);
-            auto step=ale::AdvanceNamedSkeletonPlayback(asset,*graphSkeleton,0,asset.clip.duration*.5,false);
+            auto step=snapshot.source=="animation"?ale::AdvanceNamedSkeletonPlayback(asset,*graphSkeleton,0,asset.clip.duration*.5,false):std::nullopt;
             Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+
                 " catalog ID="+std::to_string(id)+" source=loaded-graph"+
-                " evidence="+ale::SkeletonEvidenceName(evidence)+
+                " evidence="+ale::SkeletonEvidenceName(evidence)+" skeletonSource="+snapshot.source+
                 "; private pose only, no native publication");
-            return;
-        }
-        Log("HKX live stage 174: INCONCLUSIVE loaded DefaultFemale skeleton unavailable or invalid; resource fallback");
+            if(snapshot.source=="animation")return true;
+        }else Log("HKX live stage 174: INCONCLUSIVE "+snapshot.reason+
+            " attempt="+std::to_string(skeletonAttempts));
+        if(!fallback)return false;
 
         constexpr const char* paths[]={
             "meshes\\actors\\character\\character assets\\skeleton.hkx",
@@ -3445,6 +3484,21 @@ namespace {
                 Log(std::string("HKX live stage 173: INCONCLUSIVE skeleton read exception: ")+ex.what());
             }
         }
+        return true;
+    }
+    void PollCatalogSkeleton(){
+        if(!skeletonRetryPending.load(std::memory_order_acquire)||!pendingSkeletonPayload)return;
+        auto payload=pendingSkeletonPayload;
+        bool current=false;
+        {std::scoped_lock lock(producerMutex);current=producerCatalog==payload->catalog;}
+        if(!current||!payload->offlinePlayback){ClearSkeletonRetry();return;}
+        auto now=ProbeClock::now();
+        if(now<skeletonNext&&now<skeletonDeadline)return;
+        skeletonNext=now+std::chrono::seconds(2);
+        ++skeletonAttempts;
+        const bool final=skeletonAttempts>=8||now>=skeletonDeadline;
+        if(SampleCatalogSkeleton(*payload->offlinePlayback,payload->id,final)||final)
+            ClearSkeletonRetry();
     }
     void SampleCatalogOfflinePlayback(const std::shared_ptr<const CatalogPayload>& payload){
         if(!payload||!payload->offlinePlayback){
@@ -3466,7 +3520,14 @@ namespace {
             " annotations="+std::to_string(clip.annotations.eventCount)+
             " motion="+std::to_string(bool(clip.motion))+
             "; sampled privately, no skeleton or engine playback claim");
-        if(ok)SampleCatalogSkeleton(clip,payload->id);
+        if(ok){
+            ClearSkeletonRetry();
+            pendingSkeletonPayload=payload;
+            skeletonDeadline=ProbeClock::now()+std::chrono::seconds(30);
+            skeletonNext=ProbeClock::now();
+            skeletonRetryPending.store(true,std::memory_order_release);
+            PollCatalogSkeleton();
+        }
     }
     ale::BindingLease<CatalogPayload> AcquireCatalogBinding(const std::shared_ptr<const CatalogPayload>& payload){
         if(!payload||!payload->bindingLayout)return {};
@@ -3843,7 +3904,7 @@ namespace {
     public:
         RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const*,
             RE::BSTEventSource<RE::InputEvent*>*) override {
-            if (!liveSuiteArmed.load(std::memory_order_acquire))
+            if (!liveSuiteArmed.load(std::memory_order_acquire)&&!skeletonRetryPending.load(std::memory_order_acquire))
                 return RE::BSEventNotifyControl::kContinue;
             const auto now=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 ProbeClock::now().time_since_epoch()).count());
@@ -3854,8 +3915,8 @@ namespace {
             if (tasks && !probeTaskQueued.exchange(true,std::memory_order_acq_rel)) {
                 try {
                     tasks->AddTask([] {
-                        try { PollProbeLoad(); RunLiveProbeSuite(); }
-                        catch (...) { StopProbeRetry(); liveSuiteArmed.store(false,std::memory_order_release); Log("Live probe suite: exception; stopped"); }
+                        try { PollProbeLoad(); RunLiveProbeSuite(); PollCatalogSkeleton(); }
+                        catch (...) { ClearSkeletonRetry(); StopProbeRetry(); liveSuiteArmed.store(false,std::memory_order_release); Log("Live probe suite: exception; stopped"); }
                         probeTaskQueued.store(false,std::memory_order_release);
                     });
                 } catch (...) {
@@ -4575,6 +4636,7 @@ namespace {
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPreLoadGame) {
+                ClearSkeletonRetry();
                 liveSuiteArmed.store(false,std::memory_order_release);
                 StopProbeRetry();
                 if (liveSuiteStarted) nextLiveProbe=2;
@@ -4590,7 +4652,7 @@ namespace {
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
                 }
-                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); ReportUnsignedSignature("PostLoadGame"); ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
+                if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([] { try { VerifyActivationObserver(); ReportUnsignedSignature("PostLoadGame"); ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink(); RunLiveProbeSuite(); PollCatalogSkeleton(); } catch (const std::exception& e) { Log(std::string("Native inspection error: ") + e.what()); } });
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
