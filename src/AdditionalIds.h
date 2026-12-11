@@ -17,6 +17,12 @@ struct AdditionalIds {
         if(capacity>maxCapacity||id<first||id-first>=capacity)return std::nullopt;
         return id-first;
     }
+    // Inventory capacity is derived from the deduplicated candidate count.
+    // Reject unrepresentable counts instead of silently truncating assets.
+    static constexpr std::optional<Id> capacityForCount(std::uint64_t count) noexcept {
+        if(count>maxCapacity)return std::nullopt;
+        return static_cast<Id>(count);
+    }
     static constexpr Id defaultEnd=first+defaultCapacity;
 };
 }

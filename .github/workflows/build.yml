@@ -18,6 +18,10 @@ jobs:
         run: |
           c++ -std=c++23 -Isrc tests/PlaybackIntegrationTests.cpp -o /tmp/ALEPlaybackIntegrationTests
           /tmp/ALEPlaybackIntegrationTests
+      - name: Run dense logical registry stress test
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/RegistryStressTests.cpp -o /tmp/ALERegistryStressTests
+          /tmp/ALERegistryStressTests
   build:
     runs-on: windows-2022
     timeout-minutes: 60

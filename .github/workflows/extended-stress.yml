@@ -1,0 +1,24 @@
+name: Extended registry stress
+on:
+  workflow_dispatch:
+    inputs:
+      entries:
+        description: "Dense registry entries (synthetic shared payload)"
+        required: true
+        default: "5000000"
+        type: choice
+        options:
+          - "5000000"
+          - "10000000"
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run
+        env:
+          ALE_STRESS_ENTRIES: ${{ inputs.entries }}
+        run: |
+          c++ -std=c++23 -O2 -Isrc tests/RegistryStressTests.cpp -o /tmp/ALERegistryStressTests
+          /tmp/ALERegistryStressTests "$ALE_STRESS_ENTRIES"

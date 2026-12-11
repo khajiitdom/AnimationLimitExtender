@@ -71,8 +71,8 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.47 - experimental activation observer");
-        Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
+        Log("AnimationLimitExtender 0.10.48 - experimental activation observer");
+        Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
         if (primary) Log("Primary path: " + (*primary / "AnimationLimitExtender.log").string());
@@ -116,7 +116,7 @@ namespace {
         std::map<std::string,std::uint32_t> ids;
         std::size_t nativeCount=0;
         std::vector<fs::path> loosePaths;
-        ale::AdditionalIds::Id capacity=ale::AdditionalIds::defaultCapacity;
+        ale::AdditionalIds::Id capacity=0;
     };
     std::mutex producerMutex;
     std::shared_ptr<const ProducerCatalog> producerCatalog;
@@ -168,17 +168,26 @@ namespace {
         Log("HKX live stage 145: "+std::string(!ec&&!conversionErrors?"PASS":"OBSERVED")+
             " scanned="+std::to_string(scanned)+" conversion errors="+std::to_string(conversionErrors)+
             " filesystem error="+std::to_string(ec.value())+"; UTF-8 keys, wide paths retained");
+        const auto capacity=ale::AdditionalIds::capacityForCount(unmatched.size());
+        if(!capacity){
+            Log("HKX live stage 140: INCONCLUSIVE candidate count exceeds logical ID representation; catalog not published");
+            return;
+        }
+        catalog->capacity=*capacity;
         const auto nativeUnique=catalog->ids.size();
         for(auto& [path,widePath]:unmatched){
             const auto id=ale::AdditionalIds::fromOrdinal(catalog->loosePaths.size(),catalog->capacity);
-            if(!id)break;
+            if(!id){
+                Log("HKX live stage 140: INCONCLUSIVE additional ID conversion failed; catalog not published");
+                return;
+            }
             if(catalog->ids.try_emplace(path,*id).second){
                 catalog->names.push_back(std::move(path));
                 catalog->loosePaths.push_back(std::move(widePath));
             }
         }
         const auto additional=catalog->names.size()-catalog->nativeCount;
-        bool valid=catalog->loosePaths.size()==additional;
+        bool valid=catalog->loosePaths.size()==additional&&additional==unmatched.size();
         for(const auto& [name,id]:catalog->ids){
             std::size_t pos=id;
             if(id>=ale::AdditionalIds::first){
