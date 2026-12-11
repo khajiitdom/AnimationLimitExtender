@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.54 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.55 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -221,3 +221,8 @@ add_executable(ALEResidentBindingEvidenceTests tests/ResidentBindingEvidenceTest
 target_include_directories(ALEResidentBindingEvidenceTests PRIVATE src)
 add_test(NAME ALEResidentBindingEvidenceTests COMMAND ALEResidentBindingEvidenceTests)
 set_tests_properties(ALEResidentBindingEvidenceTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALEPlaybackAdapterTests tests/PlaybackAdapterTests.cpp)
+target_include_directories(ALEPlaybackAdapterTests PRIVATE src)
+add_test(NAME ALEPlaybackAdapterTests COMMAND ALEPlaybackAdapterTests)
+set_tests_properties(ALEPlaybackAdapterTests PROPERTIES LABELS "integration;regression")

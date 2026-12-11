@@ -46,6 +46,10 @@ jobs:
         run: |
           c++ -std=c++23 -Isrc tests/ResidentBindingEvidenceTests.cpp -o /tmp/ALEResidentBindingEvidenceTests
           /tmp/ALEResidentBindingEvidenceTests
+      - name: Run portable playback adapter tests
+        run: |
+          c++ -std=c++23 -Isrc tests/PlaybackAdapterTests.cpp -o /tmp/ALEPlaybackAdapterTests
+          /tmp/ALEPlaybackAdapterTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

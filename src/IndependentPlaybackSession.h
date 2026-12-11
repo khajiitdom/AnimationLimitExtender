@@ -1,6 +1,7 @@
 #pragma once
 #include "IndependentRegistry.h"
 #include "SourceSkeletonBinding.h"
+#include "PlaybackFrame.h"
 #include <utility>
 
 namespace ale {
@@ -14,6 +15,19 @@ class IndependentPlaybackSession {
     SplinePoseBinding binding_;
     double time_=0;
     bool looping_=false,finished_=false;
+    friend class PlaybackSessionTable;
+    std::optional<SplinePlaybackStep> preview(double elapsed)const{
+        if(!asset_)return {};
+        return AdvanceSplinePlayback(asset_->clip,asset_->annotations,
+            asset_->motion?&*asset_->motion:nullptr,time_,elapsed,looping_,
+            &binding_,&target_,true);
+    }
+    std::optional<PlaybackFrame> prepareFrame(double elapsed)const{
+        auto step=preview(elapsed);
+        if(!step)return {};
+        return MakePlaybackFrame(*step,binding_,target_);
+    }
+    void accept(double time,bool finished)noexcept{time_=time;finished_=finished;}
     IndependentPlaybackSession(std::shared_ptr<const PreparedSplinePlayback> asset,
         SkeletonData target,SplinePoseBinding binding,bool looping):
         asset_(std::move(asset)),target_(std::move(target)),
@@ -35,6 +49,11 @@ public:
             if(!map)return {};
             binding.transformMap=std::move(*map);
         }
+        // Materialize identity only after the named evidence check, so
+        // downstream sparse output never has to infer a transform map.
+        if(binding.transformMap.empty())
+            for(std::size_t i=0;i<binding.transforms;++i)
+                binding.transformMap.push_back(static_cast<std::uint16_t>(i));
         // Verify initial pose/float compatibility before accepting the lease.
         if(!SampleBoundSplinePose(asset->clip,binding,0,target.reference,
             target.referenceFloats,target.name,true))return {};
@@ -56,13 +75,10 @@ public:
     double time()const noexcept{return time_;}
     bool finished()const noexcept{return finished_;}
     std::optional<SplinePlaybackStep> tick(double elapsed){
-        if(!asset_)return {};
-        auto step=AdvanceSplinePlayback(asset_->clip,asset_->annotations,
-            asset_->motion?&*asset_->motion:nullptr,time_,elapsed,looping_,
-            &binding_,&target_,true);
+        auto step=preview(elapsed);
         // Failed sampling never advances the session clock or emits events.
         if(!step)return {};
-        time_=step->time;finished_=step->finished;
+        accept(step->time,step->finished);
         return step;
     }
 };
