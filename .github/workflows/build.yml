@@ -26,6 +26,10 @@ jobs:
         run: |
           c++ -std=c++23 -Isrc tests/SourceSkeletonBindingTests.cpp -o /tmp/ALESourceSkeletonBindingTests
           /tmp/ALESourceSkeletonBindingTests
+      - name: Run portable graph session lifetime tests
+        run: |
+          c++ -std=c++23 -Isrc tests/PlaybackSessionTableTests.cpp -o /tmp/ALEPlaybackSessionTableTests
+          /tmp/ALEPlaybackSessionTableTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

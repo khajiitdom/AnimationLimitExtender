@@ -1,6 +1,6 @@
 #pragma once
 #include "IndependentRegistry.h"
-#include "NamedSkeletonPlayback.h"
+#include "SourceSkeletonBinding.h"
 #include <utility>
 
 namespace ale {
@@ -39,6 +39,19 @@ public:
         if(!SampleBoundSplinePose(asset->clip,binding,0,target.reference,
             target.referenceFloats,target.name,true))return {};
         return IndependentPlaybackSession(std::move(asset),target,std::move(binding),looping);
+    }
+    // Offline only: assertion of actual export-rig provenance remains
+    // the caller's responsibility. No fallback from a failed named binding.
+    static std::optional<IndependentPlaybackSession> openWithSourceRig(
+        const IndependentRegistry<PreparedSplinePlayback>& registry,
+        std::uint64_t generation,std::uint32_t id,const SkeletonData& source,
+        const SkeletonData& target,bool sourceOrderExternallyConfirmed,bool looping){
+        auto asset=registry.acquire(generation,id);
+        if(!asset)return {};
+        auto binding=ResolveSourceSkeletonBinding(*asset,source,target,sourceOrderExternallyConfirmed);
+        if(!binding||!SampleBoundSplinePose(asset->clip,*binding,0,target.reference,
+            target.referenceFloats,target.name,false))return {};
+        return IndependentPlaybackSession(std::move(asset),target,std::move(*binding),looping);
     }
     double time()const noexcept{return time_;}
     bool finished()const noexcept{return finished_;}
