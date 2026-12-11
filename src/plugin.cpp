@@ -29,6 +29,7 @@
 #include "NamedSkeletonPlayback.h"
 #include "ObservedPoseComparison.h"
 #include "LiveReadinessWindow.h"
+#include "ResidentBindingEvidence.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -73,7 +74,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.53 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.54 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -2126,6 +2127,7 @@ namespace {
             " erase, retained handle, generation retirement and cleanup; no native slots");
     }
 
+    std::optional<ale::SkeletonData> CopyGraphSkeleton(const RE::hkaSkeleton& s,std::string& reason);
     void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
         auto path=name;
@@ -3022,11 +3024,15 @@ namespace {
             std::memcpy(retained->bindingView.data()+field,&pointer,8);
         };
         bool maps=true;
+        ale::SplinePoseBinding observedBinding;
+        observedBinding.transforms=tracks;observedBinding.floats=floatTracks;
+        observedBinding.blend=bindingHeader[0x40];
         for(unsigned off:std::array<unsigned,2>{0x20,0x30}) {
             const auto count=ale::PackU32(src+off+8);
             const auto edge=retained->pack.edges.find(retained->pack.binding+off);
             std::uintptr_t nativeMap=0;
             std::memcpy(&nativeMap,bindingHeader.data()+off,8);
+            if(count>4096||ale::PackU32(bindingHeader.data()+off+8)!=count){maps=false;break;}
             if(!count){if(nativeMap)maps=false;continue;}
             if(edge==retained->pack.edges.end()||!privateRange(edge->second,std::size_t(count)*2)||!nativeMap){
                 maps=false;break;
@@ -3037,6 +3043,10 @@ namespace {
             if(!::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(nativeMap),
                 nativeBytes.data(),nativeBytes.size(),&copied)||copied!=nativeBytes.size()||
                 !std::equal(nativeBytes.begin(),nativeBytes.end(),owned)){maps=false;break;}
+            auto& indices=off==0x20?observedBinding.transformMap:observedBinding.floatMap;
+            for(std::size_t i=0;i<count;++i)
+                indices.push_back(static_cast<std::uint16_t>(unsigned(nativeBytes[i*2])|
+                    (unsigned(nativeBytes[i*2+1])<<8)));
             putPtr(off,reinterpret_cast<std::uintptr_t>(owned));
             std::memcpy(retained->bindingView.data()+off+8,&count,4);
             const std::uint32_t capacity=count|0x80000000u;
@@ -3073,6 +3083,38 @@ namespace {
         } else skeletonOK=!nativeSkeleton&&skeletonEdge==retained->pack.edges.end();
         Log("HKX binding stage 61: "+std::string(maps&&skeletonOK?"PASS":"INCONCLUSIVE")+
             " skeleton="+privateName+" native="+nativeName+" track maps and blend checked");
+        // Graph lock is already held by ReleaseLiveProbe's caller. Do
+        // not reacquire it or retain native graph/skeleton pointers.
+        try{
+            ale::BindingObservation stillResident{};
+            LoaderBindingSnapshot(probeCharacter,CurrentProbeStorage().index,&stillResident);
+            const bool identity=stillResident.state==ale::Residency::resident&&
+                stillResident.set==current.set&&stillResident.wrapper==current.wrapper&&
+                stillResident.binding==current.binding&&stillResident.animation==current.animation;
+            const auto* character=CurrentProbeContext().character;
+            if(!maps||!skeletonOK||!identity||!character||
+               reinterpret_cast<std::uintptr_t>(character)!=probeCharacter){
+                Log("HKX live stage 177: SKIP binding or resident identity not verified");
+            }else{
+                observedBinding.skeletonName=nativeName;
+                const auto source=ale::ReadSplinePoseBinding(retained->pack,parsed);
+                const auto* setup=character->setup.get();
+                const auto* skeleton=setup?setup->animationSkeleton.get():nullptr;
+                std::string reason;
+                const auto target=skeleton?CopyGraphSkeleton(*skeleton,reason):std::nullopt;
+                if(!source||!target)Log("HKX live stage 177: SKIP serialized binding or current animation skeleton unavailable");
+                else{
+                    const auto evidence=ale::InspectResidentBinding(*source,observedBinding,*target,arraysMatch&&match&&identity);
+                    Log("HKX live stage 177: OBSERVED evidence="+std::string(ale::ResidentBindingEvidenceName(evidence))+
+                        " tracks="+std::to_string(source->transforms)+
+                        " bones="+std::to_string(target->reference.size())+
+                        " transformMap="+std::to_string(source->transformMap.size())+
+                        " floatMap="+std::to_string(source->floatMap.size())+
+                        " floatSlots="+std::to_string(target->floatNames.size())+
+                        "; same resident asset only, no effective mapping or native publication claim");
+                }
+            }
+        }catch(const std::exception&){Log("HKX live stage 177: SKIP evidence copy failed");}
         if(!maps)return;
         // Registry lookup supplies an owning handle. A raw wrapper pointer
         // is never returned to the live engine.
