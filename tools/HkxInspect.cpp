@@ -10,6 +10,7 @@
 #include "TimedPoseReference.h"
 #include "ImplicitMappingEvidence.h"
 #include "MappingAssignment.h"
+#include "MappedPlaybackEvidence.h"
 #include <locale>
 #include "SplinePlayback.h"
 #include "SourceSkeletonBinding.h"
@@ -186,7 +187,53 @@ static int InspectImplicitMapFiles(int argc,char** argv){
         <<" referenceProvenanceExternallyAsserted=1 mappingAuthorized=0 nativePlaybackVerified=0\n";
     return 0;
 }
+static int VerifyMappedPlaybackFiles(int argc,char** argv){
+    if(argc!=10||std::string_view(argv[9])!="--confirm-independent-bone-order"){
+        std::cerr<<"Usage: ALEHkxInspect --verify-mapped-playback animation.hkx target.hkx fit.txt holdout.txt translationTolerance rotationDegreesTolerance scaleTolerance --confirm-independent-bone-order\n";
+        return 2;
+    }
+    double tolerance[3]{};
+    for(unsigned i=0;i<3;++i){
+        char* end=nullptr;tolerance[i]=std::strtod(argv[6+i],&end);
+        if(end==argv[6+i]||*end||!std::isfinite(tolerance[i])||tolerance[i]<0)return 2;
+    }
+    auto read=[](const fs::path& path)->std::optional<std::vector<unsigned char>>{
+        std::error_code ec;const auto size=fs::file_size(path,ec);
+        if(ec||size<64||size>ale::PackMax)return {};
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+        std::ifstream in(path,std::ios::binary);
+        if(!in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return {};
+        return bytes;
+    };
+    auto readRef=[](const fs::path& path)->std::optional<ale::TimedPoseReference>{
+        std::error_code ec;auto size=fs::file_size(path,ec);
+        if(ec||size>128ULL*1024*1024)return {};
+        std::ifstream in(path);in.imbue(std::locale::classic());
+        return ale::ReadTimedPoseReference(in,"ALE_BONE_REFERENCE_V1");
+    };
+    auto bytes=read(argv[2]),skeleton=read(argv[3]);
+    auto fit=readRef(argv[4]),holdout=readRef(argv[5]);
+    if(!bytes||!skeleton||!fit||!holdout)return 2;
+    auto target=ale::ReadSkeleton(*skeleton,ale::InspectPack(*skeleton,true));
+    auto view=ale::InspectPack(*bytes,true);
+    auto pack=ale::RelocatePack(*bytes,view);
+    auto asset=ale::PrepareSplinePlayback(*bytes,view,pack);
+    if(!asset||!target)return 2;
+    const auto result=ale::VerifyMappedPlayback(*asset,*target,*fit,*holdout,
+        tolerance[0],tolerance[1],tolerance[2],true);
+    const bool passed=result.status==ale::MappedPlaybackStatus::Passed;
+    std::cout<<"mappedPlayback="<<(passed?"PASS":"INCONCLUSIVE")
+        <<" status="<<static_cast<unsigned>(result.status)
+        <<" samples="<<result.samples<<" mappedBones="<<result.bones
+        <<" structurallyMappedFloatSlots="<<result.floatSlots
+        <<" translationError="<<result.errors.translation.value
+        <<" rotationErrorDegrees="<<result.errors.rotationDegrees.value
+        <<" scaleError="<<result.errors.scale.value
+        <<" externalProvenanceAsserted=1 mappingAuthorized=0 nativePlaybackVerified=0\n";
+    return passed?0:1;
+}
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--verify-mapped-playback")return VerifyMappedPlaybackFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--inspect-implicit-map")return InspectImplicitMapFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare-samples")return CompareSampleFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare")return CompareFiles(argc,argv);

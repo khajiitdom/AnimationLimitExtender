@@ -168,7 +168,7 @@ inline PackRelocated RelocatePack(const std::vector<unsigned char>& original,con
                 " target="+std::to_string(edge->second));
             if(knownVptr) {
                 out.error="known polymorphic vptr/pointer overlap: "+obj.name;
-                return std::move(out);
+                return out;
             }
         }
     }
