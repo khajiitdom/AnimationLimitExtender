@@ -10,6 +10,10 @@ jobs:
         run: |
           c++ -std=c++23 -Wall -Wextra -Werror -pedantic -Isrc tests/RuntimeSimulator.cpp -o /tmp/ALERuntimeSimulator
           /tmp/ALERuntimeSimulator
+      - name: Compile and run skeleton mapping regression
+        run: |
+          c++ -std=c++23 -Isrc tests/SkeletonMappingRegressionTests.cpp -o /tmp/ALESkeletonMappingRegressionTests
+          /tmp/ALESkeletonMappingRegressionTests
   build:
     runs-on: windows-2022
     timeout-minutes: 60
