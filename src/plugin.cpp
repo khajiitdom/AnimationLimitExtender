@@ -27,6 +27,7 @@
 #include "CatalogBinding.h"
 #include "CatalogControlView.h"
 #include "NamedSkeletonPlayback.h"
+#include "ObservedPoseComparison.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -71,7 +72,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.51 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.52 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -2579,14 +2580,54 @@ namespace {
                 if(!std::isfinite(floats[i]))good=false;
             return good;
         };
+        // Compare the existing, guarded native outputs to the portable
+        // decoder of the same already byte-compared source. No extra native
+        // sampling calls, engine writes, or native object construction.
+        std::optional<ale::SplineClip> portable;
+        ale::ObservedPoseComparison comparison;
+        try {portable=ale::ReadSplineClip(privateData,parsed);}
+        catch(const std::exception&){portable.reset();}
+        bool comparisonOK=bool(portable);
+        auto observe=[&](float when,const auto& pose,const auto& floats){
+            if(!comparisonOK)return;
+            try{
+                std::vector<ale::SampledTransformLanes> lanes(tracks);
+                for(std::size_t i=0;i<tracks;++i)
+                    std::memcpy(lanes[i].data(),&pose[i+1].value,48);
+                comparisonOK=comparison.observe(*portable,when,lanes,
+                    std::span<const float>(floats.data()+4,floatTracks));
+            }catch(const std::exception&){comparisonOK=false;}
+        };
         gridOK=checkPose(poseA,floatA)&&checkPose(poseB,floatB)&&checkPose(poseC,floatC);
+        if(gridOK&&rotOK){
+            observe(t,poseA,floatA);
+            observe(duration*0.75f,poseC,floatC);
+        }
         for(float when:times) {
             if(!gridOK)break;
             initPose(poseC);initFloat(floatC);
             Log("HKX native sample grid: BEGIN time="+std::to_string(when));
             anim->SampleTracks(when,&poseC[1].value,floatC.data()+4,nullptr);
             gridOK=checkPose(poseC,floatC);++sampled;
+            if(gridOK&&rotOK)observe(when,poseC,floatC);
         }
+        if(comparisonOK&&gridOK&&rotOK&&comparison.complete(times.size()+2)){
+            const auto& p=comparison.result();
+            // Exploratory thresholds, not established Havok acceptance
+            // tolerances. Report actual errors even when outside them.
+            const bool close=p.within(.01,.1,.001,.001);
+            std::ostringstream summary;
+            summary<<std::setprecision(10)<<"HKX live stage 176: "<<(close?"PASS":"INCONCLUSIVE")
+                <<" native/portable observed samples="<<p.frames
+                <<" tracks="<<p.tracks<<" floats="<<p.floatTracks;
+            auto peak=[&](const char* name,const ale::PoseErrorPeak& e){
+                summary<<" "<<name<<"="<<e.value<<" time="<<comparison.times()[e.frame]<<" track="<<e.track;
+            };
+            peak("translation",p.translation);peak("rotationDegrees",p.rotationDegrees);
+            peak("scale",p.scale);peak("float",p.floats);
+            summary<<"; exploratory tolerances .01/.1/.001/.001; sampled poses only, no native publication";
+            Log(summary.str());
+        }else Log("HKX live stage 176: SKIP incomplete/unsupported portable comparison; native probe unchanged");
         Log("HKX full-track stage 34: "+std::string(gridOK?"PASS":"INCONCLUSIVE")+
             " additional samples="+std::to_string(sampled)+"/"+std::to_string(times.size()));
         Log("HKX full-track stage 35: "+std::string(gridOK&&rotOK?"PASS":"INCONCLUSIVE")+
