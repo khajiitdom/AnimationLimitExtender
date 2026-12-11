@@ -28,7 +28,7 @@
 #include "CatalogControlView.h"
 #include "NamedSkeletonPlayback.h"
 #include "GraphSkeletonCompat.h"
-#include "SkeletonRetryWindow.h"
+#include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
@@ -71,7 +71,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.44 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.45 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3427,45 +3427,30 @@ namespace {
     }
     // Main-thread-only payload and budget; input sink reads only the atomic
     // pending flag. Retains at most one already decoded catalog asset.
-    std::shared_ptr<const CatalogPayload> pendingSkeletonPayload;
-    unsigned skeletonAttempts=0;
-    ProbeClock::time_point skeletonDeadline{};
-    ProbeClock::time_point skeletonNext{};
+    ale::SkeletonRetryController<CatalogPayload,ProbeClock> skeletonRetry;
     std::atomic<bool> skeletonRetryPending{false};
-    // Main-thread load generation prevents stale post-load work and duplicate
-    // retry windows. Retaining a payload never retains native graph objects.
-    std::uint64_t skeletonLoadEpoch=0;
-    ale::SkeletonRetryWindow skeletonRetryWindow;
     void ClearSkeletonRetry(){
         skeletonRetryPending.store(false,std::memory_order_release);
-        pendingSkeletonPayload.reset();
-        skeletonAttempts=0;
-        skeletonRetryWindow.reset();
+        skeletonRetry.clear();
     }
-    // The retained catalog payload owns only private decoded/file data.
-    // Pause all graph access during a load; never retain the graph or skeleton.
     void SuspendSkeletonRetry(){
         skeletonRetryPending.store(false,std::memory_order_release);
-        if(pendingSkeletonPayload)
+        skeletonRetry.preLoad();
+        if(skeletonRetry.payload())
             Log("HKX live stage 174: PAUSED on PreLoadGame; private asset retained");
-        skeletonAttempts=0;
     }
     void ResumeSkeletonRetry(){
-        if(!pendingSkeletonPayload||skeletonRetryPending.load(std::memory_order_acquire))return;
+        if(!skeletonRetry.payload()||skeletonRetry.active())return;
         bool current=false;
-        {std::scoped_lock lock(producerMutex);current=producerCatalog==pendingSkeletonPayload->catalog;}
-        if(!current||!pendingSkeletonPayload->offlinePlayback){
+        {std::scoped_lock lock(producerMutex);current=producerCatalog==skeletonRetry.payload()->catalog;}
+        if(!current||!skeletonRetry.payload()->offlinePlayback){
             Log("HKX live stage 174: STOP catalog changed or decoded asset unavailable before resume");
             ClearSkeletonRetry();return;
         }
-        if(!skeletonRetryWindow.begin(skeletonLoadEpoch))return;
-        skeletonAttempts=0;
-        const auto now=ProbeClock::now();
-        skeletonDeadline=now+std::chrono::seconds(30);
-        skeletonNext=now;
+        if(!skeletonRetry.resume(ProbeClock::now()))return;
         skeletonRetryPending.store(true,std::memory_order_release);
-        Log("HKX live stage 174: ARMED catalog ID="+std::to_string(pendingSkeletonPayload->id)+
-            " epoch="+std::to_string(skeletonLoadEpoch));
+        Log("HKX live stage 174: ARMED catalog ID="+std::to_string(skeletonRetry.payload()->id)+
+            " epoch="+std::to_string(skeletonRetry.epoch()));
     }
     // Diagnostic only: matching names and hierarchy between skeletons do not
     // establish the source skeleton of an unnamed HKX animation.
@@ -3519,7 +3504,7 @@ namespace {
                 fallback=true;
             }
         }else Log("HKX live stage 174: INCONCLUSIVE "+snapshot.reason+
-            " attempt="+std::to_string(skeletonAttempts));
+            " attempt="+std::to_string(skeletonRetry.attempts()));
         if(!fallback)return false;
 
         constexpr const char* paths[]={
@@ -3553,28 +3538,26 @@ namespace {
         return graphSkeleton.has_value()&&snapshot.source=="animation";
     }
     void PollCatalogSkeleton(){
-        if(!skeletonRetryPending.load(std::memory_order_acquire)||!pendingSkeletonPayload)return;
-        auto payload=pendingSkeletonPayload;
+        if(!skeletonRetryPending.load(std::memory_order_acquire)||!skeletonRetry.payload())return;
+        auto payload=skeletonRetry.payload();
         bool current=false;
         {std::scoped_lock lock(producerMutex);current=producerCatalog==payload->catalog;}
         if(!current||!payload->offlinePlayback){
             Log("HKX live stage 174: STOP catalog changed or decoded asset unavailable");
             ClearSkeletonRetry();return;
         }
-        auto now=ProbeClock::now();
-        if(now<skeletonNext&&now<skeletonDeadline)return;
-        skeletonNext=now+std::chrono::seconds(2);
-        ++skeletonAttempts;
-        const bool final=skeletonAttempts>=8||now>=skeletonDeadline;
-        const bool completed=SampleCatalogSkeleton(*payload->offlinePlayback,payload->id,final);
-        switch(ale::FinishSkeletonAttempt(completed,final)){
+        auto attempt=skeletonRetry.poll(ProbeClock::now());
+        if(!attempt)return;
+        const bool completed=SampleCatalogSkeleton(*payload->offlinePlayback,payload->id,attempt->final);
+        switch(skeletonRetry.finish(completed,attempt->final)){
             case ale::SkeletonRetryDisposition::Release:
-                Log("HKX live stage 174: STOP animation snapshot diagnostic completed attempts="+std::to_string(skeletonAttempts));
-                ClearSkeletonRetry();break;
+                skeletonRetryPending.store(false,std::memory_order_release);
+                Log("HKX live stage 174: STOP animation snapshot diagnostic completed attempts="+std::to_string(attempt->number));
+                break;
             case ale::SkeletonRetryDisposition::Park:
                 skeletonRetryPending.store(false,std::memory_order_release);
-                Log("HKX live stage 174: PARK budget exhausted attempts="+std::to_string(skeletonAttempts)+
-                    " epoch="+std::to_string(skeletonLoadEpoch)+"; private asset retained until next load");
+                Log("HKX live stage 174: PARK budget exhausted attempts="+std::to_string(attempt->number)+
+                    " epoch="+std::to_string(skeletonRetry.epoch())+"; private asset retained until next load");
                 break;
             case ale::SkeletonRetryDisposition::Continue:break;
         }
@@ -3601,7 +3584,7 @@ namespace {
             "; sampled privately, no skeleton or engine playback claim");
         if(ok){
             ClearSkeletonRetry();
-            pendingSkeletonPayload=payload;
+            skeletonRetry.acquire(payload);
             ResumeSkeletonRetry();
             PollCatalogSkeleton();
         }
@@ -4713,7 +4696,6 @@ namespace {
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPreLoadGame) {
-                ++skeletonLoadEpoch;
                 SuspendSkeletonRetry();
                 liveSuiteArmed.store(false,std::memory_order_release);
                 StopProbeRetry();
@@ -4730,9 +4712,9 @@ namespace {
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
                 }
-                const auto epoch=skeletonLoadEpoch;
+                const auto epoch=skeletonRetry.epoch();
                 if (auto* tasks = SKSE::GetTaskInterface()) tasks->AddTask([epoch] {
-                    if(epoch!=skeletonLoadEpoch)return;
+                    if(!skeletonRetry.currentTask(epoch))return;
                     try {
                         VerifyActivationObserver(); ReportUnsignedSignature("PostLoadGame");
                         ReportNativeReader(); InspectPlayerGraphs(); InstallProbeInputSink();
