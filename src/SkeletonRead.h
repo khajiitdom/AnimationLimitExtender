@@ -34,6 +34,31 @@ inline bool ValidateSkeletonSnapshot(const SkeletonData& s){
     return true;
 }
 
+// Compare two independently obtained skeleton hierarchies by unique bone
+// names, not positional prefix or equal counts. A candidate is NOT evidence
+// that any unnamed animation was authored against the source skeleton.
+inline std::optional<std::vector<std::uint16_t>> CompareSkeletonHierarchy(
+    const SkeletonData& source,const SkeletonData& target){
+    if(!ValidateSkeletonSnapshot(source)||!ValidateSkeletonSnapshot(target)||
+       source.name!=target.name||source.boneNames.size()>target.boneNames.size())return {};
+    std::map<std::string,std::uint16_t> indices;
+    for(std::size_t i=0;i<target.boneNames.size();++i)
+        if(!indices.emplace(target.boneNames[i],static_cast<std::uint16_t>(i)).second)return {};
+    std::vector<std::uint16_t> map;
+    std::vector<bool> used(target.boneNames.size(),false);
+    for(const auto& name:source.boneNames){
+        auto it=indices.find(name);
+        if(it==indices.end()||used[it->second])return {};
+        used[it->second]=true;map.push_back(it->second);
+    }
+    for(std::size_t i=0;i<map.size();++i){
+        const int p=source.parents[i];
+        const int expected=p<0?-1:static_cast<int>(map[static_cast<std::size_t>(p)]);
+        if(target.parents[map[i]]!=expected)return {};
+    }
+    return map;
+}
+
 inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
     const PackView& view){
     if(!view.fixups||view.extent!=bytes.size())return {};

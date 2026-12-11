@@ -70,7 +70,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.42 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.43 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (default research budget); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3394,8 +3394,8 @@ namespace {
     // Select scaled first, then unscaled; the latter is diagnostic only,
     // since it need not represent the current actor's scaled reference pose.
     struct GraphSkeletonSnapshot {
-        std::optional<ale::SkeletonData> data;
-        std::string reason,source;
+        std::optional<ale::SkeletonData> data,unscaled;
+        std::string reason,source,unscaledReason;
     };
     GraphSkeletonSnapshot SnapshotCatalogGraphSkeleton(){
         GraphSkeletonSnapshot out;
@@ -3412,17 +3412,15 @@ namespace {
             const auto* setup=graph->characterInstance.setup.get();
             if(!setup){out.reason="setup-unavailable";continue;}
             out.reason.clear();
-            const RE::hkaSkeleton* candidates[]={setup->animationSkeleton.get(),
-                setup->unscaledAnimationSkeleton.get()};
-            const char* names[]={"animation","unscaled"};
-            for(unsigned i=0;i<2;++i){
-                std::string detail;
-                auto result=candidates[i]?CopyGraphSkeleton(*candidates[i],detail):std::nullopt;
-                if(result){
-                    out.data=std::move(result);out.source=names[i];return out;
-                }
-                out.reason+=std::string(names[i])+":"+(candidates[i]?detail:"null")+"; ";
-            }
+            const auto* scaled=setup->animationSkeleton.get();
+            const auto* unscaled=setup->unscaledAnimationSkeleton.get();
+            out.data=scaled?CopyGraphSkeleton(*scaled,out.reason):std::nullopt;
+            if(!scaled)out.reason="animation:null";
+            out.unscaled=unscaled?CopyGraphSkeleton(*unscaled,out.unscaledReason):std::nullopt;
+            if(!unscaled)out.unscaledReason="null";
+            if(out.data){out.source="animation";return out;}
+            if(out.unscaled){out.data=std::move(out.unscaled);out.source="unscaled";return out;}
+            out.reason+="; unscaled:"+out.unscaledReason;
         }
         return out;
     }
@@ -3458,6 +3456,28 @@ namespace {
     // Main-thread load generation prevents queued PostLoadGame work from
     // resuming a suspended probe after a newer PreLoadGame notification.
     std::uint64_t skeletonLoadEpoch=0;
+    // Diagnostic only: matching names and hierarchy between skeletons do not
+    // establish the source skeleton of an unnamed HKX animation.
+    void ReportSkeletonOrder(const ale::SkeletonData& skeleton,const std::string& source){
+        Log("HKX live stage 175: OBSERVED source="+source+" skeleton="+skeleton.name+
+            " bones="+std::to_string(skeleton.boneNames.size())+
+            " floats="+std::to_string(skeleton.floatNames.size()));
+        for(std::size_t i=0;i<skeleton.boneNames.size()&&i<256;++i)
+            Log("  skeleton bone source="+source+" index="+std::to_string(i)+
+                " parent="+std::to_string(skeleton.parents[i])+" name="+skeleton.boneNames[i]);
+        for(std::size_t i=0;i<skeleton.floatNames.size()&&i<64;++i)
+            Log("  skeleton float source="+source+" index="+std::to_string(i)+" name="+skeleton.floatNames[i]);
+    }
+    void ReportHierarchyCandidate(const ale::SkeletonData& source,const ale::SkeletonData& target,
+        std::size_t tracks,const std::string& label){
+        auto map=ale::CompareSkeletonHierarchy(source,target);
+        Log("HKX live stage 175: "+std::string(map?"OBSERVED":"INCONCLUSIVE")+
+            " candidate="+label+" sourceBones="+std::to_string(source.boneNames.size())+
+            " targetBones="+std::to_string(target.boneNames.size())+
+            " tracks="+std::to_string(tracks)+" trackCountMatchesSource="+
+            std::to_string(source.boneNames.size()==tracks)+
+            " mapped="+std::to_string(map?map->size():0)+"; source animation order NOT verified");
+    }
     bool SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id,bool fallback){
         auto snapshot=SnapshotCatalogGraphSkeleton();
         auto& graphSkeleton=snapshot.data;
@@ -3476,7 +3496,17 @@ namespace {
                 " catalog ID="+std::to_string(id)+" source=loaded-graph"+
                 " evidence="+ale::SkeletonEvidenceName(evidence)+" skeletonSource="+snapshot.source+
                 "; private pose only, no native publication");
-            if(snapshot.source=="animation")return true;
+            if(snapshot.source=="animation"){
+                ReportSkeletonOrder(*graphSkeleton,"animation");
+                if(snapshot.unscaled){
+                    ReportSkeletonOrder(*snapshot.unscaled,"unscaled");
+                    ReportHierarchyCandidate(*snapshot.unscaled,*graphSkeleton,asset.binding.transforms,"unscaled-to-animation");
+                }else Log("HKX live stage 175: INCONCLUSIVE unscaled snapshot "+snapshot.unscaledReason);
+                if(step)return true;
+                // On mapping failure, inspect fixed resource skeletons too;
+                // their hierarchy alone cannot authorize unnamed tracks.
+                fallback=true;
+            }
         }else Log("HKX live stage 174: INCONCLUSIVE "+snapshot.reason+
             " attempt="+std::to_string(skeletonAttempts));
         if(!fallback)return false;
@@ -3492,6 +3522,9 @@ namespace {
                     Log("HKX live stage 173: SKIP skeleton resource unreadable or unsupported path="+std::string(path));
                     continue;
                 }
+                ReportSkeletonOrder(*skeleton,path);
+                if(graphSkeleton&&snapshot.source=="animation")
+                    ReportHierarchyCandidate(*skeleton,*graphSkeleton,asset.binding.transforms,path);
                 const auto evidence=ale::CheckSkeletonEvidence(asset,*skeleton);
                 auto step=ale::AdvanceNamedSkeletonPlayback(asset,*skeleton,0,asset.clip.duration*.5,false);
                 Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+

@@ -44,5 +44,21 @@ int main(){
     if(ValidateSkeletonSnapshot(invalid))return fail(11);
     invalid=*s;invalid.floatNames[0].clear();
     if(ValidateSkeletonSnapshot(invalid))return fail(12);
+    // A source hierarchy may be a non-prefix subset of a larger target.
+    auto target=*s;
+    target.boneNames={"Root","Extra","Child"};
+    target.parents={-1,0,0};
+    target.reference.insert(target.reference.begin()+1,target.reference.front());
+    target.lockTranslation.insert(target.lockTranslation.begin()+1,false);
+    auto map=CompareSkeletonHierarchy(*s,target);
+    if(!map||*map!=std::vector<std::uint16_t>{0,2})return fail(13);
+    target.parents[2]=1;
+    if(CompareSkeletonHierarchy(*s,target))return fail(14);
+    target.parents[2]=0;target.boneNames[1]="Child";
+    if(CompareSkeletonHierarchy(*s,target))return fail(15);
+    target.boneNames[1]="Extra";target.name="Different";
+    if(CompareSkeletonHierarchy(*s,target))return fail(16);
+    target.name=s->name;target.boneNames[2]="Unknown";
+    if(CompareSkeletonHierarchy(*s,target))return fail(17);
     return 0;
 }
