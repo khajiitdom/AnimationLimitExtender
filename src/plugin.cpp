@@ -30,6 +30,7 @@
 #include "ObservedPoseComparison.h"
 #include "LiveReadinessWindow.h"
 #include "ResidentBindingEvidence.h"
+#include "CatalogFrameProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -74,7 +75,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.55 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.56 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3568,7 +3569,49 @@ namespace {
             std::to_string(source.boneNames.size()==tracks)+
             " mapped="+std::to_string(map?map->size():0)+"; source animation order NOT verified");
     }
-    bool SampleCatalogSkeleton(const ale::PreparedSplinePlayback& asset,std::uint32_t id,bool fallback){
+    // Only called after the graph snapshot lock has been released.
+    // A small diagnostic sample, never a fallback to unverified mapping.
+    void ProbeCatalogPlaybackFrames(const std::shared_ptr<const CatalogPayload>& primary,
+        const ale::SkeletonData& target){
+        if(!primary||!primary->catalog)return;
+        const auto catalog=primary->catalog;
+        const auto start=ProbeClock::now();
+        unsigned examined=0,decoded=0,mappingRejected=0,frameRejected=0;
+        bool passed=false;
+        for(auto id:ale::CatalogFrameCandidates(catalog->capacity,primary->id)){
+            if(examined&&ProbeClock::now()-start>=std::chrono::milliseconds(250))break;
+            {std::scoped_lock lock(producerMutex);if(producerCatalog!=catalog)break;}
+            ++examined;
+            try{
+                auto payload=id==primary->id?primary:ResolveCatalogPayload(catalog,id);
+                if(!payload||!payload->offlinePlayback)continue;
+                ++decoded;
+                auto asset=std::shared_ptr<const ale::PreparedSplinePlayback>(payload,&*payload->offlinePlayback);
+                const auto result=ale::ProbeCatalogFrames(std::move(asset),catalog->capacity,id,target);
+                if(result.status==ale::CatalogFrameStatus::MappingRejected){++mappingRejected;continue;}
+                if(result.status!=ale::CatalogFrameStatus::Passed){++frameRejected;continue;}
+                {std::scoped_lock lock(producerMutex);if(producerCatalog!=catalog)break;}
+                Log("HKX live stage 178: PASS catalog ID="+std::to_string(id)+
+                    " sparse bones="+std::to_string(result.bones)+
+                    " floats="+std::to_string(result.floats)+
+                    " samples="+std::to_string(result.samples)+
+                    " projectedEvents="+std::to_string(result.events)+
+                    " rawMotion="+std::to_string(result.motion)+
+                    "; private frame dry run; no graph writes or native playback");
+                passed=true;break;
+            }catch(const std::exception&){++frameRejected;}
+        }
+        Log("HKX live stage 179: "+std::string(passed?"PASS":"INCONCLUSIVE")+
+            " bounded candidate search examined="+std::to_string(examined)+
+            " decoded="+std::to_string(decoded)+
+            " mappingRejected="+std::to_string(mappingRejected)+
+            " frameRejected="+std::to_string(frameRejected)+
+            "; diagnostic sample only, no inventory or playback cap");
+    }
+    bool SampleCatalogSkeleton(const std::shared_ptr<const CatalogPayload>& payload,bool fallback){
+        if(!payload||!payload->offlinePlayback)return false;
+        const auto& asset=*payload->offlinePlayback;
+        const auto id=payload->id;
         auto snapshot=SnapshotCatalogGraphSkeleton();
         auto& graphSkeleton=snapshot.data;
         const auto namedTracks=std::count_if(asset.annotations.tracks.begin(),asset.annotations.tracks.end(),
@@ -3587,6 +3630,8 @@ namespace {
                 " evidence="+ale::SkeletonEvidenceName(evidence)+" skeletonSource="+snapshot.source+
                 "; private pose only, no native publication");
             if(snapshot.source=="animation"){
+                try{ProbeCatalogPlaybackFrames(payload,*graphSkeleton);}
+                catch(const std::exception&){Log("HKX live stage 179: INCONCLUSIVE private frame diagnostic exception");}
                 ReportSkeletonOrder(*graphSkeleton,"animation");
                 if(snapshot.unscaled){
                     ReportSkeletonOrder(*snapshot.unscaled,"unscaled");
@@ -3642,7 +3687,7 @@ namespace {
         }
         auto attempt=skeletonRetry.poll(ProbeClock::now());
         if(!attempt)return;
-        const bool completed=SampleCatalogSkeleton(*payload->offlinePlayback,payload->id,attempt->final);
+        const bool completed=SampleCatalogSkeleton(payload,attempt->final);
         switch(skeletonRetry.finish(completed,attempt->final)){
             case ale::SkeletonRetryDisposition::Release:
                 skeletonRetryPending.store(false,std::memory_order_release);
