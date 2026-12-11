@@ -22,6 +22,12 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/RegistryStressTests.cpp -o /tmp/ALERegistryStressTests
           /tmp/ALERegistryStressTests
+      - name: Compile and run source rig binding tests
+        run: |
+          c++ -std=c++23 -Isrc tests/SourceSkeletonBindingTests.cpp -o /tmp/ALESourceSkeletonBindingTests
+          /tmp/ALESourceSkeletonBindingTests
+      - name: Compile offline inspector
+        run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
     runs-on: windows-2022
     timeout-minutes: 60

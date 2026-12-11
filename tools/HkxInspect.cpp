@@ -8,6 +8,7 @@
 #include "SkeletonRead.h"
 #include "PoseComparison.h"
 #include "SplinePlayback.h"
+#include "SourceSkeletonBinding.h"
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -55,8 +56,44 @@ static int CompareFiles(int argc,char** argv){
     std::cout<<"withinSuppliedTolerance="<<pass<<" playbackVerified=0\n";
     return pass?0:1;
 }
+// Analyze an explicitly identified source rig against a target rig.
+static int SourceRigFiles(int argc,char** argv){
+    if(argc!=6||std::string_view(argv[5])!="--confirm-source-order"){
+        std::cerr<<"Usage: ALEHkxInspect --source-rig animation.hkx source.hkx target.hkx --confirm-source-order\n";
+        std::cerr<<"Confirmation requires independently established export-rig provenance, not matching counts.\n";
+        return 2;
+    }
+    auto read=[](const fs::path& path)->std::optional<std::vector<unsigned char>>{
+        std::error_code ec;const auto size=fs::file_size(path,ec);
+        if(ec||size<64||size>ale::PackMax)return {};
+        std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+        std::ifstream in(path,std::ios::binary);
+        if(!in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return {};
+        return bytes;
+    };
+    auto bytes=read(argv[2]),src=read(argv[3]),dst=read(argv[4]);
+    if(!bytes||!src||!dst){std::cerr<<"Source-rig input unreadable\n";return 2;}
+    auto source=ale::ReadSkeleton(*src,ale::InspectPack(*src,true));
+    auto target=ale::ReadSkeleton(*dst,ale::InspectPack(*dst,true));
+    auto view=ale::InspectPack(*bytes,true);
+    auto pack=ale::RelocatePack(*bytes,view);
+    auto asset=ale::PrepareSplinePlayback(*bytes,view,pack);
+    if(!source||!target||!asset){std::cerr<<"Source-rig input unsupported\n";return 2;}
+    auto binding=ale::ResolveSourceSkeletonBinding(*asset,*source,*target,true);
+    if(!binding){std::cerr<<"Source-rig mapping rejected\n";return 1;}
+    for(double t:{0.,asset->clip.duration*.5,asset->clip.duration})
+        if(!ale::SampleBoundSplinePose(asset->clip,*binding,t,target->reference,
+            target->referenceFloats,target->name,false)){
+            std::cerr<<"Source-rig pose sampling rejected\n";return 1;
+        }
+    std::cout<<"sourceBones="<<source->boneNames.size()<<" targetBones="<<target->boneNames.size()
+        <<" mappedTracks="<<binding->transformMap.size()<<" mappedFloats="<<binding->floatMap.size()
+        <<" externallyAssertedSourceOrder=1 privateSamples=3 nativePlaybackVerified=0\n";
+    return 0;
+}
 int main(int argc,char** argv){
     if(argc>1&&std::string_view(argv[1])=="--compare")return CompareFiles(argc,argv);
+    if(argc>1&&std::string_view(argv[1])=="--source-rig")return SourceRigFiles(argc,argv);
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect [--skeleton file.hkx [--confirm-source-order]] <file.hkx> [file.hkx ...]\n";return 2;}
     int first=1;
     std::optional<ale::SkeletonData> target;
