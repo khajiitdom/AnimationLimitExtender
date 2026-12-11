@@ -31,6 +31,7 @@
 #include "LiveReadinessWindow.h"
 #include "ResidentBindingEvidence.h"
 #include "CatalogFrameProbe.h"
+#include "RigResourceEvidence.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -75,7 +76,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.59 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.60 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3420,21 +3421,11 @@ namespace {
     }
     // Read only the two fixed character skeleton resource files using the
     // same bounded resource stream API already used by HKX inspection.
-    std::optional<ale::SkeletonData> ReadCatalogSkeletonResource(const char* path){
-        std::array<unsigned char,64> header{};
-        RE::BSResourceNiBinaryStream stream(path);
-        if(!stream.good()||!stream.read(header.data(),64))return {};
-        const auto n=ale::PackU32(header.data()+20);
-        if(!n||n>32)return {};
-        std::vector<unsigned char> bytes(64+48ULL*n);
-        std::copy(header.begin(),header.end(),bytes.begin());
-        if(!stream.read(bytes.data()+64,static_cast<std::uint32_t>(bytes.size()-64)))return {};
-        const auto layout=ale::InspectPack(bytes,false);
-        if(!layout.tables||layout.extent>4*1024*1024)return {};
-        const auto prefix=bytes.size();bytes.resize(layout.extent);
-        if(bytes.size()>prefix&&!stream.read(bytes.data()+prefix,
-            static_cast<std::uint32_t>(bytes.size()-prefix)))return {};
-        return ale::ReadSkeleton(bytes,ale::InspectPack(bytes,true));
+    ale::SkeletonResourceResult ReadCatalogSkeletonResource(const char* path){
+        return ale::ReadSkeletonResource([&](std::vector<unsigned char>& bytes){
+            RE::BSResourceNiBinaryStream stream(path);
+            return stream.good()&&stream.read(bytes.data(),static_cast<std::uint32_t>(bytes.size()));
+        });
     }
     // Snapshot the player graph's animation skeleton while the graph manager
     // owns it and its update lock is held. Return only owned portable values.
@@ -3491,7 +3482,11 @@ namespace {
     // since it need not represent the current actor's scaled reference pose.
     struct GraphSkeletonSnapshot {
         std::optional<ale::SkeletonData> data,unscaled;
-        std::string reason,source,unscaledReason;
+        std::string reason,source,unscaledReason,rigName,ragdollName;
+        std::vector<std::string> mapperFiles;
+        std::vector<std::int32_t> lodBones;
+        int mapperCount=-1;
+        bool ragdollToAnimation=false,animationToRagdoll=false,mirrored=false;
     };
     GraphSkeletonSnapshot SnapshotCatalogGraphSkeleton(){
         GraphSkeletonSnapshot out;
@@ -3508,6 +3503,35 @@ namespace {
             const auto* setup=graph->characterInstance.setup.get();
             if(!setup){out.reason="setup-unavailable";continue;}
             out.reason.clear();
+            // Owned strings/counts only; do not inspect opaque mapper objects.
+            out.rigName.clear();out.ragdollName.clear();out.mapperFiles.clear();out.lodBones.clear();
+            const auto& mappers=setup->retargetingSkeletonMappers;
+            out.mapperCount=mappers.size()>=0&&mappers.size()<=64&&mappers.capacity()>=mappers.size()?
+                mappers.size():-1;
+            out.ragdollToAnimation=setup->ragdollToAnimationSkeletonMapper.get()!=nullptr;
+            out.animationToRagdoll=setup->animationToRagdollSkeletonMapper.get()!=nullptr;
+            out.mirrored=setup->mirroredSkeleton.get()!=nullptr;
+            const auto* data=setup->data.get();
+            if(data){
+                const auto& lod=data->numBonesPerLod;
+                if(lod.size()>=0&&lod.size()<=64&&lod.capacity()>=lod.size()&&(!lod.size()||lod.data()))
+                    for(std::int32_t i=0;i<lod.size();++i)out.lodBones.push_back(lod[i]);
+                const auto* strings=data->stringData.get();
+                if(strings){
+                    auto copy=[](const RE::hkStringPtr& native,std::string& text){
+                        std::string value;
+                        if(ReadSmallString(reinterpret_cast<std::uintptr_t>(native.c_str()),value)&&
+                           std::all_of(value.begin(),value.end(),[](unsigned char c){return c>=32&&c<127;}))
+                            text=std::move(value);
+                    };
+                    copy(strings->rigName,out.rigName);copy(strings->ragdollName,out.ragdollName);
+                    const auto& files=strings->retargetingSkeletonMapperFilenames;
+                    if(files.size()>=0&&files.size()<=64&&files.capacity()>=files.size()&&(!files.size()||files.data()))
+                        for(std::int32_t i=0;i<files.size();++i){
+                            std::string name;copy(files[i],name);out.mapperFiles.push_back(std::move(name));
+                        }
+                }
+            }
             const auto* scaled=setup->animationSkeleton.get();
             const auto* unscaled=setup->unscaledAnimationSkeleton.get();
             out.data=scaled?CopyGraphSkeleton(*scaled,out.reason):std::nullopt;
@@ -3632,6 +3656,18 @@ namespace {
             if(snapshot.source=="animation"){
                 try{ProbeCatalogPlaybackFrames(payload,*graphSkeleton);}
                 catch(const std::exception&){Log("HKX live stage 179: INCONCLUSIVE private frame diagnostic exception");}
+                Log("HKX live stage 180: OBSERVED graph rig="+snapshot.rigName+
+                    " ragdoll="+snapshot.ragdollName+
+                    " retargetMapperCount="+std::to_string(snapshot.mapperCount)+
+                    " mapperFiles="+std::to_string(snapshot.mapperFiles.size())+
+                    " ragdollToAnimation="+std::to_string(snapshot.ragdollToAnimation)+
+                    " animationToRagdoll="+std::to_string(snapshot.animationToRagdoll)+
+                    " mirrored="+std::to_string(snapshot.mirrored)+
+                    "; setup metadata, not export-rig proof");
+                for(std::size_t i=0;i<snapshot.mapperFiles.size();++i)
+                    Log("  rig mapper file index="+std::to_string(i)+" name="+snapshot.mapperFiles[i]);
+                for(std::size_t i=0;i<snapshot.lodBones.size();++i)
+                    Log("  rig LOD index="+std::to_string(i)+" bones="+std::to_string(snapshot.lodBones[i]));
                 ReportSkeletonOrder(*graphSkeleton,"animation");
                 if(snapshot.unscaled){
                     ReportSkeletonOrder(*snapshot.unscaled,"unscaled");
@@ -3646,15 +3682,17 @@ namespace {
             " attempt="+std::to_string(skeletonRetry.attempts()));
         if(!fallback)return false;
 
-        constexpr const char* paths[]={
-            "meshes\\actors\\character\\character assets\\skeleton.hkx",
-            "meshes\\actors\\character\\character assets female\\skeleton_female.hkx"
-        };
-        for(const auto* path:paths){
+        const auto paths=ale::RigResourceCandidates(snapshot.rigName);
+        for(const auto& path:paths){
             try{
-                auto skeleton=ReadCatalogSkeletonResource(path);
+                auto resource=ReadCatalogSkeletonResource(path.c_str());
+                auto& skeleton=resource.skeleton;
+                Log("HKX live stage 181: "+std::string(skeleton?"OBSERVED":"INCONCLUSIVE")+
+                    " path="+path+" extent="+std::to_string(resource.extent)+
+                    " skeletonObjects="+std::to_string(resource.objects)+" reason="+resource.reason+
+                    "; resource discovery only");
                 if(!skeleton){
-                    Log("HKX live stage 173: SKIP skeleton resource unreadable or unsupported path="+std::string(path));
+                    Log("HKX live stage 173: SKIP skeleton resource unreadable or unsupported path="+path);
                     continue;
                 }
                 ReportSkeletonOrder(*skeleton,path);

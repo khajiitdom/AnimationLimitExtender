@@ -60,8 +60,13 @@ inline std::optional<std::vector<std::uint16_t>> CompareSkeletonHierarchy(
 }
 
 inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
-    const PackView& view){
-    if(!view.fixups||view.extent!=bytes.size())return {};
+    const PackView& view,std::string* reason=nullptr){
+    auto fail=[&](const char* why)->std::optional<SkeletonData>{
+        if(reason)*reason=why;
+        return {};
+    };
+    if(reason)reason->clear();
+    if(!view.fixups||view.extent!=bytes.size())return fail("invalid-pack-view");
     auto limit=[&](std::size_t o)->std::optional<std::size_t>{
         for(const auto& s:view.sections){
             auto end=std::uint64_t(s.start)+s.local;
@@ -74,9 +79,9 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
     };
     std::size_t a=0,n=0;
     for(const auto& obj:view.objects)if(obj.name=="hkaSkeleton"){a=obj.offset;++n;}
-    if(n!=1||!range(a,120))return {};
+    if(n!=1||!range(a,120))return fail("skeleton-object-count-or-range");
     std::map<std::size_t,std::size_t> links;
-    for(const auto& e:view.pointers)if(!links.emplace(e.source,e.target).second)return {};
+    for(const auto& e:view.pointers)if(!links.emplace(e.source,e.target).second)return fail("duplicate-fixup");
     auto zero=[&](std::size_t o){
         return range(o,8)&&std::all_of(bytes.begin()+o,bytes.begin()+o+8,
             [](unsigned char x){return x==0;});
@@ -106,9 +111,10 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
     auto parents=array(a+0x18,2,2),bones=array(a+0x28,16,8);
     auto pose=array(a+0x38,48,16),floats=array(a+0x48,4,4);
     auto slots=array(a+0x58,8,8);
-    if(!name||!parents||!bones||!pose||!floats||!slots||
-       !bones->count||parents->count!=bones->count||pose->count!=bones->count||
-       floats->count!=slots->count)return {};
+    if(!name)return fail("skeleton-name");
+    if(!parents||!bones||!pose||!floats||!slots)return fail("skeleton-array-layout");
+    if(!bones->count||parents->count!=bones->count||pose->count!=bones->count||
+       floats->count!=slots->count)return fail("skeleton-array-shape");
     struct Region{std::size_t start,size;};
     const Region regions[]={{a,120},{parents->offset,parents->count*2},
         {bones->offset,bones->count*16},{pose->offset,pose->count*48},
@@ -116,25 +122,25 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
     for(unsigned i=0;i<6;++i)for(unsigned j=i+1;j<6;++j)
         if(regions[i].size&&regions[j].size&&
            regions[i].start<regions[j].start+regions[j].size&&
-           regions[j].start<regions[i].start+regions[i].size)return {};
+           regions[j].start<regions[i].start+regions[i].size)return fail("overlapping-skeleton-regions");
     auto real=[&](std::size_t o){float v;std::memcpy(&v,bytes.data()+o,4);return double(v);};
     SkeletonData out;out.name=std::move(*name);
     for(std::size_t i=0;i<bones->count;++i){
         auto bone=stringAt(bones->offset+16*i);
-        if(!bone)return {};
+        if(!bone)return fail("bone-name");
         auto lock=PackU32(bytes.data()+bones->offset+16*i+8);
-        if(lock>1)return {};
+        if(lock>1)return fail("bone-lock-field");
         auto off=parents->offset+2*i;
         unsigned raw=unsigned(bytes[off])|(unsigned(bytes[off+1])<<8);
         int parent=raw==65535?-1:int(raw);
-        if(parent!=-1&&std::size_t(parent)>=i)return {};
+        if(parent!=-1&&std::size_t(parent)>=i)return fail("bone-parent-order");
         DecodedTransform t;off=pose->offset+48*i;
         for(unsigned j=0;j<3;++j){
             t.translation[j]=real(off+j*4);t.scale[j]=real(off+32+j*4);
-            if(!std::isfinite(t.translation[j])||!std::isfinite(t.scale[j]))return {};
+            if(!std::isfinite(t.translation[j])||!std::isfinite(t.scale[j]))return fail("nonfinite-reference-transform");
         }
         for(unsigned j=0;j<4;++j)t.rotation[j]=real(off+16+j*4);
-        auto q=NormalizeQuaternion(t.rotation);if(!q)return {};
+        auto q=NormalizeQuaternion(t.rotation);if(!q)return fail("reference-rotation");
         t.rotation=*q;
         out.boneNames.push_back(std::move(*bone));out.parents.push_back(parent);
         out.lockTranslation.push_back(lock!=0);out.reference.push_back(t);
@@ -142,7 +148,7 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
     for(std::size_t i=0;i<slots->count;++i){
         auto slot=stringAt(slots->offset+8*i);
         auto value=real(floats->offset+4*i);
-        if(!slot||!std::isfinite(value))return {};
+        if(!slot||!std::isfinite(value))return fail("float-slot-or-reference");
         out.floatNames.push_back(std::move(*slot));out.referenceFloats.push_back(value);
     }
     return out;

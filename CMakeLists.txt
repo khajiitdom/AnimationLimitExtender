@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.59 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.60 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -246,3 +246,8 @@ add_executable(ALEMappedPlaybackEvidenceTests tests/MappedPlaybackEvidenceTests.
 target_include_directories(ALEMappedPlaybackEvidenceTests PRIVATE src)
 add_test(NAME ALEMappedPlaybackEvidenceTests COMMAND ALEMappedPlaybackEvidenceTests)
 set_tests_properties(ALEMappedPlaybackEvidenceTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALERigResourceEvidenceTests tests/RigResourceEvidenceTests.cpp)
+target_include_directories(ALERigResourceEvidenceTests PRIVATE src)
+add_test(NAME ALERigResourceEvidenceTests COMMAND ALERigResourceEvidenceTests)
+set_tests_properties(ALERigResourceEvidenceTests PROPERTIES LABELS "integration;regression")

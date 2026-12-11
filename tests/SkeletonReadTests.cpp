@@ -28,12 +28,13 @@ int main(){
        s->parents!=std::vector<int>{-1,0}||!s->lockTranslation[1]||
        s->reference[1].translation!=Vec3{7,0,0}||
        s->referenceFloats!=std::vector<double>{.5}||s->floatNames[0]!="hkVis:Weapon")return fail(1);
-    put(194,std::uint16_t(1));if(ReadSkeleton(b,p))return fail(2);put(194,std::uint16_t(0));
-    put(232,2u);if(ReadSkeleton(b,p))return fail(3);put(232,1u);
+    std::string reason;
+    put(194,std::uint16_t(1));if(ReadSkeleton(b,p,&reason)||reason!="bone-parent-order")return fail(2);put(194,std::uint16_t(0));
+    put(232,2u);if(ReadSkeleton(b,p,&reason)||reason!="bone-lock-field")return fail(3);put(232,1u);
     put(332,0.f);if(ReadSkeleton(b,p))return fail(4);put(332,1.f);
     put(128,2u);if(ReadSkeleton(b,p))return fail(5);put(128,1u);
     p.pointers[3].target=208;if(ReadSkeleton(b,p))return fail(6);p.pointers[3].target=256;
-    if(!ReadSkeleton(b,p))return fail(7);
+    if(!ReadSkeleton(b,p,&reason)||!reason.empty())return fail(7);
     s=ReadSkeleton(b,p);
     if(!s||!ValidateSkeletonSnapshot(*s))return fail(8);
     auto invalid=*s;invalid.parents[1]=1;
