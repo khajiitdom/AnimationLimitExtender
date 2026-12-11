@@ -1,6 +1,6 @@
 {
   "name": "animation-limit-extender",
-  "version-string": "0.10.57",
+  "version-string": "0.10.58",
   "dependencies": [
     "rapidcsv",
     "spdlog"

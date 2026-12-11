@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.57 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.58 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -236,3 +236,8 @@ add_executable(ALEImplicitMappingEvidenceTests tests/ImplicitMappingEvidenceTest
 target_include_directories(ALEImplicitMappingEvidenceTests PRIVATE src)
 add_test(NAME ALEImplicitMappingEvidenceTests COMMAND ALEImplicitMappingEvidenceTests)
 set_tests_properties(ALEImplicitMappingEvidenceTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALEMappingAssignmentTests tests/MappingAssignmentTests.cpp)
+target_include_directories(ALEMappingAssignmentTests PRIVATE src)
+add_test(NAME ALEMappingAssignmentTests COMMAND ALEMappingAssignmentTests)
+set_tests_properties(ALEMappingAssignmentTests PROPERTIES LABELS "integration;regression")

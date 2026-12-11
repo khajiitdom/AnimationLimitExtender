@@ -9,6 +9,7 @@
 #include "PoseComparison.h"
 #include "TimedPoseReference.h"
 #include "ImplicitMappingEvidence.h"
+#include "MappingAssignment.h"
 #include <locale>
 #include "SplinePlayback.h"
 #include "SourceSkeletonBinding.h"
@@ -159,6 +160,14 @@ static int InspectImplicitMapFiles(int argc,char** argv){
     }
     auto result=ale::InspectImplicitMapping(*clip,*reference,tolerance[0],tolerance[1],tolerance[2],true);
     if(!result){std::cerr<<"Invalid or unsupported comparison\n";return 2;}
+    const auto assignment=ale::ResolveMappingAssignment(*result);
+    std::cout<<"completeAssignment="<<ale::MappingAssignmentName(assignment.status)
+        <<" matchedTracks="<<assignment.matched<<"\n";
+    if(assignment.status==ale::MappingAssignmentStatus::Unique){
+        std::cout<<"uniqueAssignmentCandidate=";
+        for(auto b:assignment.candidate)std::cout<<b<<",";
+        std::cout<<"\n";
+    }
     unsigned unique=0,ambiguous=0,unmatched=0,collisions=0,prefix=0;
     for(std::size_t i=0;i<result->tracks.size();++i){
         const auto& row=result->tracks[i];
