@@ -8,6 +8,7 @@
 #include "SkeletonRead.h"
 #include "PoseComparison.h"
 #include "TimedPoseReference.h"
+#include "ImplicitMappingEvidence.h"
 #include <locale>
 #include "SplinePlayback.h"
 #include "SourceSkeletonBinding.h"
@@ -130,7 +131,54 @@ static int CompareSampleFiles(int argc,char** argv){
     std::cout<<"withinSuppliedTolerance="<<pass<<" nativePlaybackVerified=0\n";
     return pass?0:1;
 }
+static int InspectImplicitMapFiles(int argc,char** argv){
+    if(argc!=8||std::string_view(argv[7])!="--confirm-independent-bone-order"){
+        std::cerr<<"Usage: ALEHkxInspect --inspect-implicit-map animation.hkx bone-reference.txt translationTolerance rotationDegreesTolerance scaleTolerance --confirm-independent-bone-order\n";
+        return 2;
+    }
+    double tolerance[3]{};
+    for(unsigned i=0;i<3;++i){
+        char* end=nullptr;tolerance[i]=std::strtod(argv[4+i],&end);
+        if(end==argv[4+i]||*end||!std::isfinite(tolerance[i])||tolerance[i]<0)return 2;
+    }
+    std::error_code ec;const auto size=fs::file_size(argv[2],ec);
+    if(ec||size<64||size>ale::PackMax)return 2;
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    std::ifstream file(argv[2],std::ios::binary);
+    if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return 2;
+    const auto refSize=fs::file_size(argv[3],ec);
+    if(ec||refSize>128ULL*1024*1024)return 2;
+    std::ifstream in(argv[3]);in.imbue(std::locale::classic());
+    auto reference=ale::ReadTimedPoseReference(in,"ALE_BONE_REFERENCE_V1");
+    auto view=ale::InspectPack(bytes,true);
+    auto pack=ale::RelocatePack(bytes,view);
+    auto binding=ale::ReadSplinePoseBinding(pack,view);
+    auto clip=ale::ReadSplineClip(pack,view);
+    if(!reference||!clip||!binding||binding->blend!=0||!binding->transformMap.empty()){
+        std::cerr<<"Requires supported normal spline clip with omitted transform map and bone reference\n";return 2;
+    }
+    auto result=ale::InspectImplicitMapping(*clip,*reference,tolerance[0],tolerance[1],tolerance[2],true);
+    if(!result){std::cerr<<"Invalid or unsupported comparison\n";return 2;}
+    unsigned unique=0,ambiguous=0,unmatched=0,collisions=0,prefix=0;
+    for(std::size_t i=0;i<result->tracks.size();++i){
+        const auto& row=result->tracks[i];
+        if(row.candidates.empty())++unmatched;
+        else if(row.collision)++collisions;
+        else if(row.candidates.size()==1)++unique;
+        else ++ambiguous;
+        prefix+=row.prefixMatches;
+        std::cout<<"track="<<i<<" candidates=";
+        for(auto bone:row.candidates)std::cout<<bone<<",";
+        std::cout<<" prefixMatch="<<row.prefixMatches<<" collision="<<row.collision<<"\n";
+    }
+    std::cout<<"tracks="<<result->tracks.size()<<" bones="<<result->bones<<" samples="<<result->samples
+        <<" unique="<<unique<<" ambiguous="<<ambiguous<<" unmatched="<<unmatched
+        <<" colliding="<<collisions<<" prefixMatches="<<prefix
+        <<" referenceProvenanceExternallyAsserted=1 mappingAuthorized=0 nativePlaybackVerified=0\n";
+    return 0;
+}
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--inspect-implicit-map")return InspectImplicitMapFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare-samples")return CompareSampleFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare")return CompareFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--source-rig")return SourceRigFiles(argc,argv);

@@ -2,6 +2,7 @@
 #include "PoseComparison.h"
 #include <istream>
 #include <string>
+#include <string_view>
 
 namespace ale {
 // External exact-time reference samples, in source track order. The format
@@ -20,11 +21,12 @@ inline bool ValidTimedReferenceShape(double duration,std::size_t count,
         tracks>0&&tracks<=4096&&floats<=4096&&
         count<=1000000/tracks&&(!floats||count<=1000000/floats);
 }
-inline std::optional<TimedPoseReference> ReadTimedPoseReference(std::istream& in){
+inline std::optional<TimedPoseReference> ReadTimedPoseReference(std::istream& in,
+    std::string_view expectedHeader="ALE_POSE_REFERENCE_V1"){
     TimedPoseReference r;
     std::string version;std::size_t count=0;
     if(!(in>>version>>r.duration>>count>>r.tracks>>r.floatTracks)||
-       version!="ALE_POSE_REFERENCE_V1"||
+       version!=expectedHeader||
        !ValidTimedReferenceShape(r.duration,count,r.tracks,r.floatTracks))return {};
     r.times.reserve(count);r.transforms.reserve(count*r.tracks);
     r.floats.reserve(count*r.floatTracks);

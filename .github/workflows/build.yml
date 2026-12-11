@@ -54,6 +54,10 @@ jobs:
         run: |
           c++ -std=c++23 -Isrc tests/CatalogFrameProbeTests.cpp -o /tmp/ALECatalogFrameProbeTests
           /tmp/ALECatalogFrameProbeTests
+      - name: Run implicit mapping evidence regression
+        run: |
+          c++ -std=c++23 -Isrc tests/ImplicitMappingEvidenceTests.cpp -o /tmp/ALEImplicitMappingEvidenceTests
+          /tmp/ALEImplicitMappingEvidenceTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
