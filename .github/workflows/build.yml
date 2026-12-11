@@ -30,6 +30,10 @@ jobs:
         run: |
           c++ -std=c++23 -Isrc tests/PlaybackSessionTableTests.cpp -o /tmp/ALEPlaybackSessionTableTests
           /tmp/ALEPlaybackSessionTableTests
+      - name: Run exact-time numerical reference tests
+        run: |
+          c++ -std=c++23 -Isrc tests/TimedPoseReferenceTests.cpp -o /tmp/ALETimedPoseReferenceTests
+          /tmp/ALETimedPoseReferenceTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

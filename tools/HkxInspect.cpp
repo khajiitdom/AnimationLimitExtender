@@ -7,6 +7,8 @@
 #include "SplinePoseBinding.h"
 #include "SkeletonRead.h"
 #include "PoseComparison.h"
+#include "TimedPoseReference.h"
+#include <locale>
 #include "SplinePlayback.h"
 #include "SourceSkeletonBinding.h"
 #include <cstdlib>
@@ -91,7 +93,45 @@ static int SourceRigFiles(int argc,char** argv){
         <<" externallyAssertedSourceOrder=1 privateSamples=3 nativePlaybackVerified=0\n";
     return 0;
 }
+// Compare exact timestamps from an independently obtained reference.
+static int CompareSampleFiles(int argc,char** argv){
+    if(argc!=9||std::string_view(argv[8])!="--confirm-reference-identity"){
+        std::cerr<<"Usage: ALEHkxInspect --compare-samples animation.hkx reference.txt translationTolerance rotationDegreesTolerance scaleTolerance floatTolerance --confirm-reference-identity\n";
+        return 2;
+    }
+    double tolerance[4]{};
+    for(unsigned i=0;i<4;++i){
+        char* end=nullptr;tolerance[i]=std::strtod(argv[4+i],&end);
+        if(end==argv[4+i]||*end||!std::isfinite(tolerance[i])||tolerance[i]<0)return 2;
+    }
+    std::error_code ec;const auto size=fs::file_size(argv[2],ec);
+    if(ec||size<64||size>ale::PackMax)return 2;
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    std::ifstream file(argv[2],std::ios::binary);
+    if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return 2;
+    const auto refSize=fs::file_size(argv[3],ec);
+    if(ec||refSize>128ULL*1024*1024)return 2;
+    std::ifstream in(argv[3]);in.imbue(std::locale::classic());
+    auto reference=ale::ReadTimedPoseReference(in);
+    auto view=ale::InspectPack(bytes,true);
+    auto pack=ale::RelocatePack(bytes,view);
+    auto clip=ale::ReadSplineClip(pack,view);
+    if(!reference||!clip){std::cerr<<"Reference or clip unsupported\n";return 2;}
+    auto result=ale::CompareSplineToTimedReference(*clip,*reference);
+    if(!result){std::cerr<<"Reference shape or pose invalid\n";return 2;}
+    auto print=[&](const char* name,const ale::PoseErrorPeak& peak){
+        std::cout<<name<<"="<<peak.value<<" time="<<reference->times[peak.frame]<<" track="<<peak.track<<"\n";
+    };
+    std::cout<<"exactSamples="<<result->frames<<" tracks="<<result->tracks
+        <<" floatTracks="<<result->floatTracks<<" referenceIdentityExternallyAsserted=1\n";
+    print("maxTranslationError",result->translation);print("maxRotationErrorDegrees",result->rotationDegrees);
+    print("maxScaleError",result->scale);print("maxFloatError",result->floats);
+    const bool pass=result->within(tolerance[0],tolerance[1],tolerance[2],tolerance[3]);
+    std::cout<<"withinSuppliedTolerance="<<pass<<" nativePlaybackVerified=0\n";
+    return pass?0:1;
+}
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--compare-samples")return CompareSampleFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare")return CompareFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--source-rig")return SourceRigFiles(argc,argv);
     if(argc<2){std::cerr<<"Usage: ALEHkxInspect [--skeleton file.hkx [--confirm-source-order]] <file.hkx> [file.hkx ...]\n";return 2;}
