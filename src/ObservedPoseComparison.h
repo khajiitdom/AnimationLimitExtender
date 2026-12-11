@@ -7,6 +7,10 @@ namespace ale {
 // rotation xyzw, scale xyzw. Padding lanes 3 and 11 are not pose values.
 // No native pointers, engine methods, or ownership in this helper.
 using SampledTransformLanes=std::array<float,12>;
+// Exploratory stage 176 classification, not certified Havok tolerances.
+inline bool WithinObservedPoseTolerance(const PoseComparison& p){
+    return p.frames>0&&p.tracks>0&&p.within(.01,.1,.001,.001);
+}
 class ObservedPoseComparison {
     PoseComparison result_;
     std::vector<double> times_;

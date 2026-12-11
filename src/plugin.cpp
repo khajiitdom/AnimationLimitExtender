@@ -28,6 +28,7 @@
 #include "CatalogControlView.h"
 #include "NamedSkeletonPlayback.h"
 #include "ObservedPoseComparison.h"
+#include "LiveReadinessWindow.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -72,7 +73,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.52 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.53 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1399,7 +1400,8 @@ namespace {
     bool probePending=false;
     unsigned probePolls=0;
     using ProbeClock=std::chrono::steady_clock;
-    ProbeClock::time_point probeDeadline{}, liveReadyDeadline{};
+    ProbeClock::time_point probeDeadline{};
+    ale::LiveReadinessWindow<ProbeClock> liveReadiness;
     std::atomic<bool> probeRetryActive{false}, probeTaskQueued{false};
     std::atomic<std::uint64_t> nextProbeTick{0};
     std::uintptr_t probeLoaderAddress=0;
@@ -2615,7 +2617,7 @@ namespace {
             const auto& p=comparison.result();
             // Exploratory thresholds, not established Havok acceptance
             // tolerances. Report actual errors even when outside them.
-            const bool close=p.within(.01,.1,.001,.001);
+            const bool close=ale::WithinObservedPoseTolerance(p);
             std::ostringstream summary;
             summary<<std::setprecision(10)<<"HKX live stage 176: "<<(close?"PASS":"INCONCLUSIVE")
                 <<" native/portable observed samples="<<p.frames
@@ -4063,7 +4065,7 @@ namespace {
                 liveReload=true;
                 livePhase=LivePhase::waiting;
                 liveWaitingLogged=false;
-                liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                liveReadiness.schedule(ProbeClock::now());
                 // Return so reload happens on a later main-thread task, outside the previous graph lock.
                 return;
             }
@@ -4074,14 +4076,25 @@ namespace {
                 ++nextLiveProbe;
                 livePhase=LivePhase::waiting;
                 liveWaitingLogged=false;
-                liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                liveReadiness.schedule(ProbeClock::now());
                 continue;
             }
             activeLiveProbe=nextLiveProbe;
-            if (ProbeClock::now()>=liveReadyDeadline) {
-                Log("Live probe suite: readiness timeout");
-                livePhase=LivePhase::failed; continue;
+            using Readiness=ale::LiveReadinessWindow<ProbeClock>::Decision;
+            const auto readiness=liveReadiness.admit(ProbeClock::now());
+            if(readiness==Readiness::Inactive||readiness==Readiness::Timeout){
+                Log("Live probe suite: readiness timeout/inactive phase="+
+                    std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+
+                    " cycle="+std::string(liveReload?"reload":"initial")+
+                    " attempts="+std::to_string(liveReadiness.attempts()));
+                livePhase=LivePhase::failed;continue;
             }
+            if(readiness==Readiness::FirstAttempt)
+                Log("Live probe suite: readiness first dispatch delayMs="+
+                    std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        liveReadiness.schedulingDelay()).count())+
+                    " phase="+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+
+                    " cycle="+std::string(liveReload?"reload":"initial"));
             if (!liveWaitingLogged) {
                 Log("Live probe suite: waiting for "+std::string(activeLiveProbe==0?"OAR":"original/Pandora-table")+" graph");
                 liveWaitingLogged=true;
@@ -4094,6 +4107,7 @@ namespace {
             if (livePhase==LivePhase::waiting || probePending) return;
         }
         if (nextLiveProbe==2 && !probePending) {
+            liveReadiness.cancel();
             liveSuiteArmed.store(false,std::memory_order_release);
             FinishIndependentRegistry();
             Log("Live probe suite: both phases ended; no slot reuse authorized");
@@ -4747,6 +4761,7 @@ namespace {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPreLoadGame) {
                 SuspendSkeletonRetry();
+                liveReadiness.cancel();
                 liveSuiteArmed.store(false,std::memory_order_release);
                 StopProbeRetry();
                 if (liveSuiteStarted) nextLiveProbe=2;
@@ -4758,7 +4773,7 @@ namespace {
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
-                    liveReadyDeadline=ProbeClock::now()+std::chrono::seconds(90);
+                    liveReadiness.schedule(ProbeClock::now());
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
                 }

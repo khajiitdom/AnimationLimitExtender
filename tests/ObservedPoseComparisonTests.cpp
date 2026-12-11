@@ -32,6 +32,39 @@ int main(){
     if(shape.observe(clip,1.5,native,{})||shape.complete(1))return fail(6);
     ObservedPoseComparison badTime;
     if(badTime.observe(clip,3,native,f))return fail(7);
-    std::cout<<"PASS observed-pose comparison, padding exclusion, error peaks, malformed output rejection\n";
+    // Stage 176 v0.10.52 observation summaries: classification regression
+    // only. These maxima are not captured per-track reference samples.
+    PoseComparison oar; oar.frames=13;oar.tracks=242;oar.floatTracks=0;
+    oar.translation.value=1.34732965e-5;oar.rotationDegrees.value=.000184932303;
+    oar.scale.value=1.999917232e-5;
+    PoseComparison original;original.frames=7;original.tracks=99;original.floatTracks=4;
+    original.translation.value=5.48889626e-6;original.rotationDegrees.value=.000184932303;
+    if(!WithinObservedPoseTolerance(oar)||!WithinObservedPoseTolerance(original)||
+       WithinObservedPoseTolerance(PoseComparison{}))return fail(8);
+    for(unsigned channel=0;channel<4;++channel){
+        auto bad=original;
+        if(channel==0)bad.translation.value=.010001;
+        if(channel==1)bad.rotationDegrees.value=.100001;
+        if(channel==2)bad.scale.value=.001001;
+        if(channel==3)bad.floats.value=.001001;
+        if(WithinObservedPoseTolerance(bad))return fail(9);
+    }
+    // Full observed-track dimensions, with independently specified synthetic
+    // identity transforms and float values; not replay of the real HKX.
+    for(auto dims:{std::array<unsigned,3>{242,0,13},std::array<unsigned,3>{99,4,7}}){
+        SplineClip fixture;fixture.duration=1;fixture.frames=2;fixture.maxFrames=2;
+        DecodedPoseClip b;b.duration=1;b.tracks.resize(dims[0]);
+        DecodedCurve constant;constant.knots={0,1};constant.controls={2};
+        b.floats.assign(dims[1],constant);fixture.blocks.push_back(std::move(b));
+        std::vector<SampledTransformLanes> lanes(dims[0],
+            SampledTransformLanes{0,0,0,nan,0,0,0,-1,1,1,1,nan});
+        std::vector<float> values(dims[1],2);
+        ObservedPoseComparison aggregate;
+        for(unsigned i=0;i<dims[2];++i)
+            if(!aggregate.observe(fixture,double(i)/double(dims[2]-1),lanes,values))return fail(10);
+        if(!aggregate.complete(dims[2])||!WithinObservedPoseTolerance(aggregate.result())||
+           !aggregate.result().within(0,0,0,0))return fail(11);
+    }
+    std::cout<<"PASS observed-pose comparison, runtime-summary classification and synthetic full-track dimensions\n";
     return 0;
 }

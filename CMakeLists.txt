@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.52 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.53 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -211,3 +211,8 @@ add_executable(ALEObservedPoseComparisonTests tests/ObservedPoseComparisonTests.
 target_include_directories(ALEObservedPoseComparisonTests PRIVATE src)
 add_test(NAME ALEObservedPoseComparisonTests COMMAND ALEObservedPoseComparisonTests)
 set_tests_properties(ALEObservedPoseComparisonTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALELiveReadinessTests tests/LiveReadinessTests.cpp)
+target_include_directories(ALELiveReadinessTests PRIVATE src)
+add_test(NAME ALELiveReadinessTests COMMAND ALELiveReadinessTests)
+set_tests_properties(ALELiveReadinessTests PROPERTIES LABELS "integration;regression")
