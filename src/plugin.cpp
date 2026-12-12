@@ -83,7 +83,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.74 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.75 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -316,7 +316,7 @@ namespace {
             Log(line.str());
         }
     }
-    void TraceOriginalLoaderEntries() {
+    void TraceOriginalLoaderEntries(bool clipProducer=false) {
         // Recover original vtable pointers from the executable file instead
         // of bypassing Injector's live hooks. Read-only, no invocation.
         wchar_t path[32768]{};
@@ -348,11 +348,13 @@ namespace {
         };
         const auto exe=::GetModuleHandleW(nullptr);
         const auto base=reinterpret_cast<std::uintptr_t>(exe);
-        const REL::Relocation<std::uintptr_t> vt{RE::VTABLE_AnimationFileManagerSingleton[0]};
-        if(vt.address()<base)return;
+        const REL::Relocation<std::uintptr_t> loaderVT{RE::VTABLE_AnimationFileManagerSingleton[0]};
+        const REL::Relocation<std::uintptr_t> clipVT{RE::VTABLE_hkbClipGenerator[0]};
+        const auto table=clipProducer?clipVT.address():loaderVT.address();
+        if(table<base)return;
         unsigned found=0;
-        for(unsigned slot=1;slot<=3;++slot){
-            const auto rva=vt.address()-base+slot*8;
+        for(unsigned slot=clipProducer?23u:1u;slot<=(clipProducer?23u:3u);++slot){
+            const auto rva=table-base+slot*8;
             const auto* sec=sectionFor(rva,8);
             std::uint64_t pointer=0;
             if(!sec||!readAt(std::uint64_t(sec->PointerToRawData)+rva-sec->VirtualAddress,&pointer,8)||
@@ -364,10 +366,25 @@ namespace {
             std::array<unsigned char,16> disk{},live{};
             if(!readAt(std::uint64_t(code->PointerToRawData)+target-code->VirtualAddress,disk.data(),16)||
                 !ReadValue(base+target,live))continue;
-            Log("HKX original loader slot="+std::to_string(slot)+" disk/live prefix match="+std::to_string(disk==live));
-            SnapshotLoaderEntry(base+target,"on-disk original loader slot "+std::to_string(slot));++found;
+            if(clipProducer){
+                std::uintptr_t current=0;
+                const bool currentRead=ReadValue(table+slot*8,current);
+                std::ostringstream line;
+                line<<"HKX live stage 196: OBSERVED diskSlot="<<slot<<" originalRVA=0x"<<std::hex<<target
+                    <<std::dec<<" currentEntryReadable="<<currentRead
+                    <<" currentEntryMatchesOriginal="<<(currentRead&&current==base+target)
+                    <<" originalPrefixMatchesDisk="<<(disk==live)
+                    <<"; read-only identity, no output ABI or invocation";
+                Log(line.str());
+            }else{
+                Log("HKX original loader slot="+std::to_string(slot)+" disk/live prefix match="+std::to_string(disk==live));
+                SnapshotLoaderEntry(base+target,"on-disk original loader slot "+std::to_string(slot));
+            }
+            ++found;
         }
-        Log("HKX loader discovery stage 75: "+std::string(found==3?"PASS":"INCONCLUSIVE")+
+        if(clipProducer){
+            if(!found)Log("HKX live stage 196: INCONCLUSIVE original PE slot unavailable; no invocation");
+        }else Log("HKX loader discovery stage 75: "+std::string(found==3?"PASS":"INCONCLUSIVE")+
             " original PE vtable targets="+std::to_string(found)+"; read-only");
     }
     void TraceNativeLoader(const char* phase,bool initial) {
@@ -825,10 +842,25 @@ namespace {
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
         const auto module=::GetModuleHandleW(nullptr);
         const auto base=reinterpret_cast<std::uintptr_t>(module);
+        TraceOriginalLoaderEntries(true);
         std::uintptr_t entry=0;
-        if(!ReadValue(table.address()+0x17*8,entry)||!entry||
-           !ExecutableInModule(entry,module)){
-            Log("HKX live stage 194: INCONCLUSIVE Generate entry not direct native image; no hook or invocation");return;
+        if(!ReadValue(table.address()+0x17*8,entry)||!entry){
+            Log("HKX live stage 194: INCONCLUSIVE Generate slot unreadable or null; no invocation");return;
+        }
+        if(!ExecutableInModule(entry,module)){
+            MEMORY_BASIC_INFORMATION region{};
+            const bool queried=::VirtualQuery(reinterpret_cast<const void*>(entry),&region,sizeof(region))==sizeof(region);
+            std::string owner="unknown";
+            if(queried&&region.Type==MEM_IMAGE){
+                wchar_t path[1024]{};
+                const auto n=::GetModuleFileNameW(reinterpret_cast<HMODULE>(region.AllocationBase),path,1024);
+                if(n&&n<1024)owner=fs::path(path).filename().string();
+            }
+            Log("HKX live stage 194: INCONCLUSIVE Generate entry not direct native image; owner="+owner+
+                " regionType="+std::to_string(queried?region.Type:0)+
+                " protection="+std::to_string(queried?region.Protect:0)+
+                "; no hook or invocation");
+            return;
         }
         DWORD64 imageBase=0;
         const auto fn=::RtlLookupFunctionEntry(static_cast<DWORD64>(entry),&imageBase,nullptr);
@@ -1243,13 +1275,18 @@ namespace {
             ReadValue(control+0x38,bNow)&&bNow==controlBinding&&
             ReadValue(controlBinding+0x18,aNow)&&aNow==controlAnimation;
         const auto clockEvidence=ale::InspectClipClock(cFirst,cSecond,clockStable);
+        const auto exactClock=[](float value){
+            std::ostringstream out;
+            out<<std::setprecision(std::numeric_limits<float>::max_digits10)<<value;
+            return out.str();
+        };
         Log("HKX live stage 195: "+std::string(clockEvidence.status==ale::ClipClockStatus::Observed?"OBSERVED":"INCONCLUSIVE")+
             " scope="+std::to_string(key.scope)+" clockStatus="+std::to_string(static_cast<unsigned>(clockEvidence.status))+
-            " duration="+std::to_string(cFirst.duration)+" clipLocalTime="+std::to_string(cFirst.localTime)+
-            " clipTime="+std::to_string(cFirst.time)+" controlTime="+std::to_string(cFirst.controlTime)+
-            " cropStart="+std::to_string(cFirst.cropStart)+" cropEnd="+std::to_string(cFirst.cropEnd)+
-            " startTime="+std::to_string(cFirst.startTime)+" speed="+std::to_string(cFirst.speed)+
-            " enforcedDuration="+std::to_string(cFirst.enforcedDuration)+" mode="+std::to_string(cFirst.mode)+
+            " duration="+exactClock(cFirst.duration)+" clipLocalTime="+exactClock(cFirst.localTime)+
+            " clipTime="+exactClock(cFirst.time)+" controlTime="+exactClock(cFirst.controlTime)+
+            " cropStart="+exactClock(cFirst.cropStart)+" cropEnd="+exactClock(cFirst.cropEnd)+
+            " startTime="+exactClock(cFirst.startTime)+" speed="+exactClock(cFirst.speed)+
+            " enforcedDuration="+exactClock(cFirst.enforcedDuration)+" mode="+std::to_string(cFirst.mode)+
             " flags="+std::to_string(cFirst.flags)+" bufferSize="+std::to_string(cFirst.bufferSize)+
             " echoBufferSize="+std::to_string(cFirst.echoBufferSize)+
             " controlInDuration="+std::to_string(clockEvidence.controlInDuration)+
