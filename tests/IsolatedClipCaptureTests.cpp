@@ -1,5 +1,6 @@
 #include "IsolatedClipCapture.h"
 #include "fixtures/ExtendedSkeletonFixture.h"
+#include "fixtures/GeneratorPoseFixture.h"
 #include <iostream>
 int main(){
     using namespace ale;using O=ClipOutputOrigin;using S=ClipCaptureStatus;
@@ -68,6 +69,23 @@ int main(){
     capture.invalidate();t=begin(omitted);
     auto changed=p;changed[7][0]+=1;
     if(!t||capture.append(*t,key,key,O::SyntheticIsolated,0,0,p,changed,true))return fail(15);
+    capture.invalidate();
+    t=begin(omitted);
+    if(!t)return fail(16);
+    auto appendGenerator=[&](const IsolatedClipCapture::Ticket& ticket,double when,bool isolated=true,bool mismatch=false){
+        auto bytes=test::GeneratorPoseFixture(lanes(when));
+        auto second=test::GeneratorPoseFixture(lanes(when,mismatch));
+        GeneratorCaptureEvidence e{key,key,when,when,true,true,isolated,true};
+        return AppendGeneratorPose(capture,ticket,O::SyntheticIsolated,e,116,bytes,second);
+    };
+    while(auto when=capture.nextTime(*t))
+        if(!appendGenerator(*t,*when))return fail(17);
+    if(capture.compare(*t).status!=S::OmittedCompared)return fail(18);
+    old=*t;capture.invalidate();t=begin(asset);
+    if(!t||appendGenerator(old,0)||!appendGenerator(*t,0))return fail(19);
+    if(appendGenerator(*t,.125,false)||capture.nextTime(*t))return fail(20);
+    t=begin(asset);
+    if(!t||appendGenerator(*t,0,true,true)||capture.compare(*t).status!=S::Rejected)return fail(21);
     capture.invalidate();
     std::cout<<"PASS isolated clip capture protocol: explicit, omitted unique fit/holdout, ambiguity, time and lifetime rejection; synthetic only\n";
     return 0;
