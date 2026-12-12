@@ -32,6 +32,7 @@
 #include "ResidentBindingEvidence.h"
 #include "CatalogFrameProbe.h"
 #include "RigResourceEvidence.h"
+#include "ResourceMappingEvidence.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -76,7 +77,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.62 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.63 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3706,8 +3707,37 @@ namespace {
                     if(graphSkeleton&&snapshot.source=="animation")
                         ReportHierarchyCandidate(skeleton,*graphSkeleton,asset.binding.transforms,label);
                 }
-                // Do not route a multi-skeleton resource through playback
-                // until its role is independently resolved.
+                // Compare each resource object to the owned live snapshot
+                // after the graph manager lock has been released.
+                if(graphSkeleton&&snapshot.source=="animation"){
+                    auto owned=std::shared_ptr<const ale::PreparedSplinePlayback>(payload,&asset);
+                    const auto report=ale::InspectResourceMapping(collection,*graphSkeleton,
+                        std::move(owned),payload->catalog->capacity,id);
+                    for(const auto& row:report.objects){
+                        const auto& errors=row.identity.referenceErrors;
+                        Log("HKX live stage 183: OBSERVED path="+path+
+                            " objectOffset="+std::to_string(row.offset)+
+                            " identity="+ale::RigIdentityName(row.identity.status)+
+                            " mappedBones="+std::to_string(row.identity.mappedBones)+
+                            " referenceCompared="+std::to_string(errors.frames)+
+                            " translationError="+std::to_string(errors.translation.value)+
+                            " rotationErrorDegrees="+std::to_string(errors.rotationDegrees.value)+
+                            " scaleError="+std::to_string(errors.scale.value)+
+                            " floatError="+std::to_string(errors.floats.value)+
+                            " sourceTrackCountMatches="+std::to_string(row.sourceTrackCountMatches)+
+                            " namedEvidence="+ale::SkeletonEvidenceName(row.namedEvidence)+
+                            "; no export-rig assertion");
+                    }
+                    Log("HKX live stage 184: OBSERVED path="+path+
+                        " selection="+ale::RigSelectionName(report.selection)+
+                        " offset="+(report.selectedOffset?std::to_string(*report.selectedOffset):"none")+
+                        " privateFrames="+(report.privateFrames?
+                            std::string(report.privateFrames->status==ale::CatalogFrameStatus::Passed?"PASS":"REJECTED"):
+                            "NOT-ATTEMPTED")+
+                        "; existing named gate, no native graph writes");
+                }
+                // Keep legacy single-object diagnostic; multi-object
+                // resources never authorize native playback.
                 if(collection.complete()&&collection.objects==1){
                     const auto& skeleton=*collection.entries.front().skeleton;
                     const auto evidence=ale::CheckSkeletonEvidence(asset,skeleton);

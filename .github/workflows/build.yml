@@ -78,6 +78,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/RigIdentityEvidenceTests.cpp -o /tmp/ALERigIdentityEvidenceTests
           /tmp/ALERigIdentityEvidenceTests
+      - name: Run resource mapping integration regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ResourceMappingEvidenceTests.cpp -o /tmp/ALEResourceMappingEvidenceTests
+          /tmp/ALEResourceMappingEvidenceTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
