@@ -36,6 +36,7 @@
 #include "ActiveMappingEvidence.h"
 #include "GraphPoseEvidence.h"
 #include "SnapshotPoseAdapter.h"
+#include "NativeReadinessEvidence.h"
 #include "PartialTrackProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
@@ -81,7 +82,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.70 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.71 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1198,6 +1199,36 @@ namespace {
         observation.floatWeights=floatWeights.count;
         const auto details=ale::DescribeActiveMapping(observation);
         const auto status=details.status;
+        // The control's weight arrays were bounded above. Copy twice
+        // and recheck their headers and the control's binding links.
+        auto weights=[&](std::uintptr_t field,const NativeArray& a,std::size_t expected){
+            std::vector<std::uint8_t> first(a.count),second(a.count);
+            auto copy=[&](auto& values){
+                SIZE_T got=0;
+                return !a.count||(a.data&&::ReadProcessMemory(::GetCurrentProcess(),
+                    reinterpret_cast<const void*>(a.data),values.data(),values.size(),&got)&&got==values.size());
+            };
+            NativeArray check;
+            std::uintptr_t controlNow=0,bindingNow=0;
+            const bool stable=observation.stableIdentity&&copy(first)&&copy(second)&&first==second&&
+                array(field,check)&&check.data==a.data&&check.count==a.count&&check.capacity==a.capacity&&
+                ReadValue(after.clip+0x88,controlNow)&&controlNow==control&&
+                ReadValue(control+0x38,bindingNow)&&bindingNow==controlBinding;
+            return ale::InspectControlWeights(first,expected,stable);
+        };
+        const auto tw=weights(control+0x18,transformWeights,observation.control.transforms);
+        const auto fw=weights(control+0x28,floatWeights,observation.control.floats);
+        Log("HKX live stage 191: OBSERVED scope="+std::to_string(key.scope)+
+            " blend="+ale::BlendEvidenceName(ale::DescribeBlend(observation.control.blend))+
+            " transformWeightCopy="+std::to_string(tw.valid)+
+            " transformZero="+std::to_string(tw.zero)+
+            " transformPartial="+std::to_string(tw.partial)+
+            " transformFull="+std::to_string(tw.full)+
+            " floatWeightCopy="+std::to_string(fw.valid)+
+            " floatZero="+std::to_string(fw.zero)+
+            " floatPartial="+std::to_string(fw.partial)+
+            " floatFull="+std::to_string(fw.full)+
+            "; per-control bytes only, no isolated blending proof");
         Log("HKX live stage 185: OBSERVED scope="+std::to_string(key.scope)+
             " indexBefore="+std::to_string(before)+" indexAfter="+std::to_string(index)+
             " evidence="+ale::ActiveMappingName(status)+
@@ -2281,8 +2312,10 @@ namespace {
         const auto address=reinterpret_cast<std::uintptr_t>(&character);
         std::uintptr_t pose=0,setup=0,behavior=0;
         std::int32_t count=0;
+        std::int16_t lod=0,lodTracks=0;
         if(!ReadValue(address+0x90,pose)||!ReadValue(address+0x98,count)||
            !ReadValue(address+0x50,setup)||!ReadValue(address+0x58,behavior)||
+           !ReadValue(address+0x20,lod)||!ReadValue(address+0x22,lodTracks)||
            !pose||!setup||!behavior||pose%16||count<=0||count>4096||
            std::size_t(count)!=target.reference.size()){
             Log("HKX live stage 188: INCONCLUSIVE source="+label+
@@ -2290,6 +2323,13 @@ namespace {
                 std::to_string(target.reference.size())+" reason=pose-layout-or-count");return {};
         }
         static_assert(sizeof(RE::hkQsTransform)==sizeof(ale::GraphPoseLanes));
+        const auto* nativeSetup=character.setup.get();
+        const auto* nativeSkeleton=nativeSetup?nativeSetup->animationSkeleton.get():nullptr;
+        if(reinterpret_cast<std::uintptr_t>(nativeSetup)!=setup||!nativeSkeleton){
+            Log("HKX live stage 188: INCONCLUSIVE source="+label+" reason=animation-skeleton-link");return {};
+        }
+        const ale::SnapshotLifetime initial{address,setup,behavior,
+            reinterpret_cast<std::uintptr_t>(nativeSkeleton),pose,count,lod,lodTracks};
         std::vector<ale::GraphPoseLanes> first(count),second(count);
         auto read=[&](auto& dst){
             SIZE_T got=0;
@@ -2300,17 +2340,21 @@ namespace {
         if(!read(first)||!read(second)){
             Log("HKX live stage 188: INCONCLUSIVE source="+label+" reason=pose-copy");return {};
         }
-        std::uintptr_t p2=0,s2=0,b2=0;
-        std::int32_t n2=0;
-        const bool stable=ReadValue(address+0x90,p2)&&p2==pose&&
-            ReadValue(address+0x98,n2)&&n2==count&&
-            ReadValue(address+0x50,s2)&&s2==setup&&
-            ReadValue(address+0x58,b2)&&b2==behavior;
+        ale::SnapshotLifetime final;final.character=address;
+        const bool copied=ReadValue(address+0x90,final.pose)&&
+            ReadValue(address+0x98,final.count)&&ReadValue(address+0x50,final.setup)&&
+            ReadValue(address+0x58,final.behavior)&&ReadValue(address+0x20,final.lod)&&
+            ReadValue(address+0x22,final.lodTracks);
+        if(copied&&final.setup==setup&&character.setup.get()==nativeSetup)
+            final.skeleton=reinterpret_cast<std::uintptr_t>(nativeSetup->animationSkeleton.get());
+        const bool stable=copied&&ale::StableSnapshotLifetime(initial,final);
         auto report=ale::InspectGraphPose(target,first,second,stable);
         const auto& e=report.referenceErrors;
         Log("HKX live stage 188: "+std::string(report.status==ale::GraphPoseStatus::Observed?"OBSERVED":"INCONCLUSIVE")+
             " source="+label+" status="+ale::GraphPoseStatusName(report.status)+
             " poseCount="+std::to_string(count)+" changedBones="+std::to_string(report.changedBones)+
+            " currentLOD="+std::to_string(lod)+" lodTracks="+std::to_string(lodTracks)+
+            " stableGraphLinks="+std::to_string(stable)+
             " referenceCompared="+std::to_string(e.frames)+
             " translationDelta="+std::to_string(e.translation.value)+
             " rotationDeltaDegrees="+std::to_string(e.rotationDegrees.value)+
@@ -2351,6 +2395,21 @@ namespace {
             " scaleError="+std::to_string(r.addressedErrors.scale.value)+
             " baselineReferenceScaleDelta="+std::to_string(r.baselineReferenceErrors.scale.value)+
             "; private transport only, floats use reference defaults, lock policy experimental, isolatedClip=0 mappingAuthorized=0 nativePlaybackVerified=0");
+        const auto indexed=ale::CompareIndexedBaseline(clip,binding,target,graph,r);
+        Log("HKX live stage 192: "+std::string(indexed.compared?"OBSERVED":"INCONCLUSIVE")+
+            " source="+label+" comparedBones="+std::to_string(indexed.comparedBones)+
+            " hypothesis="+std::to_string(indexed.hypothesis)+
+            " lockedBones="+std::to_string(indexed.lockedBones)+
+            " midpointTranslationDelta="+std::to_string(indexed.deltas.translation.value)+
+            " midpointRotationDeltaDegrees="+std::to_string(indexed.deltas.rotationDegrees.value)+
+            " midpointScaleDelta="+std::to_string(indexed.deltas.scale.value)+
+            "; unsynchronized graph baseline versus raw clip midpoint, NOT parity or effective mapping");
+        Log("HKX live stage 193: BLOCKED source="+label+
+            " graphSnapshotObserved="+std::to_string(graph.status==ale::GraphPoseStatus::Observed)+
+            " privateAdapterPassed="+std::to_string(r.status==ale::SnapshotAdapterStatus::Passed)+
+            " indexedBaselineCompared="+std::to_string(indexed.compared)+
+            " isolatedClipOutputVerified=0 effectiveMappingVerified=0 nativeBlendVerified=0 nativeLifetimeVerified=0 "+
+            " nativePublicationAuthorized=0; require clip-specific timed output and actual ownership/consumer ABI");
     }
     void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
