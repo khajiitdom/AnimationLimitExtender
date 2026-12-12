@@ -94,6 +94,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ActiveMappingEvidenceTests.cpp -o /tmp/ALEActiveMappingEvidenceTests
           /tmp/ALEActiveMappingEvidenceTests
+      - name: Run mapping metadata semantics regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/MappingSemanticsTests.cpp -o /tmp/ALEMappingSemanticsTests
+          /tmp/ALEMappingSemanticsTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

@@ -1,5 +1,5 @@
 #pragma once
-#include "SplinePoseBinding.h"
+#include "MappingSemantics.h"
 namespace ale {
 // Call-scoped observation of actual native activation metadata. The
 // booleans are identity checks supplied by the observer, not ownership.
@@ -15,19 +15,8 @@ struct ActiveMappingObservation {
 inline ActiveMappingStatus InspectActiveMapping(const ActiveMappingObservation& a){
     using S=ActiveMappingStatus;
     if(!a.stableIdentity)return S::Unverified;
-    const auto valid=[](const SplinePoseBinding& b){
-        if(b.skeletonName.empty()||!b.transforms||b.transforms>4096||
-           b.floats>4096||b.blend!=0||
-           (!b.transformMap.empty()&&b.transformMap.size()!=b.transforms)||
-           b.floatMap.size()!=b.floats)return false;
-        auto indices=[](const auto& map){
-            std::vector<bool> used(4096);
-            for(auto v:map){if(v>=used.size()||used[v])return false;used[v]=true;}
-            return true;
-        };
-        return indices(b.transformMap)&&indices(b.floatMap);
-    };
-    if(!valid(a.slot)||!valid(a.control)||
+    if(InspectMappingMetadata(a.slot)!=MappingMetadataIssue::None||
+       InspectMappingMetadata(a.control)!=MappingMetadataIssue::None||
        a.transformWeights!=a.control.transforms||a.floatWeights!=a.control.floats)
         return S::UnsupportedShape;
     if(!a.clipUsesControlBinding||!a.sameSlotBinding||!a.sameAnimation||
@@ -37,6 +26,22 @@ inline ActiveMappingStatus InspectActiveMapping(const ActiveMappingObservation& 
         return S::DivergentBinding;
     if(a.mapperPresent)return S::MapperPresent;
     return a.control.transformMap.empty()?S::OmittedMap:S::ExplicitMap;
+}
+// Diagnostic reason details remain separate from the coarse status.
+struct ActiveMappingDetails {
+    ActiveMappingStatus status=ActiveMappingStatus::Unverified;
+    MappingMetadataIssue slotIssue=MappingMetadataIssue::None;
+    MappingMetadataIssue controlIssue=MappingMetadataIssue::None;
+    bool transformWeightMismatch=false,floatWeightMismatch=false;
+};
+inline ActiveMappingDetails DescribeActiveMapping(const ActiveMappingObservation& a){
+    ActiveMappingDetails out;out.status=InspectActiveMapping(a);
+    if(!a.stableIdentity)return out;
+    out.slotIssue=InspectMappingMetadata(a.slot);
+    out.controlIssue=InspectMappingMetadata(a.control);
+    out.transformWeightMismatch=a.transformWeights!=a.control.transforms;
+    out.floatWeightMismatch=a.floatWeights!=a.control.floats;
+    return out;
 }
 inline const char* ActiveMappingName(ActiveMappingStatus status){
     switch(status){
