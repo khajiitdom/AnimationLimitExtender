@@ -106,6 +106,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/GraphPoseEvidenceTests.cpp -o /tmp/ALEGraphPoseEvidenceTests
           /tmp/ALEGraphPoseEvidenceTests
+      - name: Run graph snapshot private adapter regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/SnapshotPoseAdapterTests.cpp -o /tmp/ALESnapshotPoseAdapterTests
+          /tmp/ALESnapshotPoseAdapterTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

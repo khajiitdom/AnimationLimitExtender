@@ -35,6 +35,7 @@
 #include "ResourceMappingEvidence.h"
 #include "ActiveMappingEvidence.h"
 #include "GraphPoseEvidence.h"
+#include "SnapshotPoseAdapter.h"
 #include "PartialTrackProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
@@ -80,7 +81,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.69 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.70 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -2275,7 +2276,7 @@ namespace {
     // it as contiguous hkQsTransform values. Require exact skeleton count,
     // alignment, two matching numeric copies and stable graph links.
     // No calls to unknown native methods or graph writes.
-    void ObserveGraphLocalPose(const RE::hkbCharacter& character,
+    ale::GraphPoseReport ObserveGraphLocalPose(const RE::hkbCharacter& character,
         const ale::SkeletonData& target,const std::string& label){
         const auto address=reinterpret_cast<std::uintptr_t>(&character);
         std::uintptr_t pose=0,setup=0,behavior=0;
@@ -2286,7 +2287,7 @@ namespace {
            std::size_t(count)!=target.reference.size()){
             Log("HKX live stage 188: INCONCLUSIVE source="+label+
                 " poseCount="+std::to_string(count)+" skeletonBones="+
-                std::to_string(target.reference.size())+" reason=pose-layout-or-count");return;
+                std::to_string(target.reference.size())+" reason=pose-layout-or-count");return {};
         }
         static_assert(sizeof(RE::hkQsTransform)==sizeof(ale::GraphPoseLanes));
         std::vector<ale::GraphPoseLanes> first(count),second(count);
@@ -2297,7 +2298,7 @@ namespace {
                 dst.data(),n,&got)&&got==n;
         };
         if(!read(first)||!read(second)){
-            Log("HKX live stage 188: INCONCLUSIVE source="+label+" reason=pose-copy");return;
+            Log("HKX live stage 188: INCONCLUSIVE source="+label+" reason=pose-copy");return {};
         }
         std::uintptr_t p2=0,s2=0,b2=0;
         std::int32_t n2=0;
@@ -2305,7 +2306,7 @@ namespace {
             ReadValue(address+0x98,n2)&&n2==count&&
             ReadValue(address+0x50,s2)&&s2==setup&&
             ReadValue(address+0x58,b2)&&b2==behavior;
-        const auto report=ale::InspectGraphPose(target,first,second,stable);
+        auto report=ale::InspectGraphPose(target,first,second,stable);
         const auto& e=report.referenceErrors;
         Log("HKX live stage 188: "+std::string(report.status==ale::GraphPoseStatus::Observed?"OBSERVED":"INCONCLUSIVE")+
             " source="+label+" status="+ale::GraphPoseStatusName(report.status)+
@@ -2315,7 +2316,7 @@ namespace {
             " rotationDeltaDegrees="+std::to_string(e.rotationDegrees.value)+
             " scaleDelta="+std::to_string(e.scale.value)+
             "; graph-local snapshot candidate, not an isolated clip or mapping proof");
-        if(report.status!=ale::GraphPoseStatus::Observed)return;
+        if(report.status!=ale::GraphPoseStatus::Observed)return report;
         for(std::size_t i=0;i<report.bones.size();++i){
             const auto& p=report.bones[i];
             std::ostringstream line;
@@ -2329,6 +2330,27 @@ namespace {
         Log("HKX live stage 189: OBSERVED source="+label+
             " indexedBones="+std::to_string(report.bones.size())+
             " floatOutputAvailable=0 isolatedClip=0 mappingAuthorized=0 nativePlaybackVerified=0");
+        return report;
+    }
+    void ReportSnapshotAdapter(const ale::SplineClip& clip,const ale::SplinePoseBinding& binding,
+        const ale::SkeletonData& target,const ale::GraphPoseReport& graph,bool allowHypothesis,
+        const std::string& label){
+        const auto r=ale::ProbeSnapshotAdapter(clip,binding,target,graph,allowHypothesis);
+        Log("HKX live stage 190: "+std::string(r.status==ale::SnapshotAdapterStatus::Passed?"PASS":"INCONCLUSIVE")+
+            " source="+label+" status="+ale::SnapshotAdapterName(r.status)+
+            " mappingShape="+std::to_string(static_cast<unsigned>(r.mapping.shape))+
+            " metadataIssue="+ale::MappingMetadataIssueName(r.mapping.issue)+
+            " hypothesis="+std::to_string(r.hypothesis)+" samples="+std::to_string(r.samples)+
+            " addressedBones="+std::to_string(r.addressedBones)+
+            " untouchedBones="+std::to_string(r.untouchedBones)+
+            " lockedTranslations="+std::to_string(r.lockedTranslations)+
+            " addressedFloats="+std::to_string(r.addressedFloats)+
+            " untouchedFloats="+std::to_string(r.untouchedFloats)+
+            " translationError="+std::to_string(r.addressedErrors.translation.value)+
+            " rotationErrorDegrees="+std::to_string(r.addressedErrors.rotationDegrees.value)+
+            " scaleError="+std::to_string(r.addressedErrors.scale.value)+
+            " baselineReferenceScaleDelta="+std::to_string(r.baselineReferenceErrors.scale.value)+
+            "; private transport only, floats use reference defaults, lock policy experimental, isolatedClip=0 mappingAuthorized=0 nativePlaybackVerified=0");
     }
     void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
@@ -3306,9 +3328,12 @@ namespace {
                 const auto target=skeleton?CopyGraphSkeleton(*skeleton,reason):std::nullopt;
                 if(!source||!target)Log("HKX live stage 177: SKIP serialized binding or current animation skeleton unavailable");
                 else{
-                    ObserveGraphLocalPose(*character,*target,
-                        "resident-probe-"+std::to_string(activeLiveProbe));
+                    const auto label="resident-probe-"+std::to_string(activeLiveProbe);
+                    const auto graph=ObserveGraphLocalPose(*character,*target,label);
                     const auto evidence=ale::InspectResidentBinding(*source,observedBinding,*target,arraysMatch&&match&&identity);
+                    if(portable&&(evidence==ale::ResidentBindingEvidence::ExplicitMapCandidate||
+                        evidence==ale::ResidentBindingEvidence::OmittedTransformMap))
+                        ReportSnapshotAdapter(*portable,*source,*target,graph,true,label);
                     Log("HKX live stage 177: OBSERVED evidence="+std::string(ale::ResidentBindingEvidenceName(evidence))+
                         " tracks="+std::to_string(source->transforms)+
                         " bones="+std::to_string(target->reference.size())+
@@ -3684,6 +3709,7 @@ namespace {
     // since it need not represent the current actor's scaled reference pose.
     struct GraphSkeletonSnapshot {
         std::optional<ale::SkeletonData> data,unscaled;
+        ale::GraphPoseReport graphPose;
         std::string reason,source,unscaledReason,rigName,ragdollName;
         std::vector<std::string> mapperFiles;
         std::vector<std::int32_t> lodBones;
@@ -3741,7 +3767,7 @@ namespace {
             out.unscaled=unscaled?CopyGraphSkeleton(*unscaled,out.unscaledReason):std::nullopt;
             if(!unscaled)out.unscaledReason="null";
             if(out.data){
-                try{ObserveGraphLocalPose(graph->characterInstance,*out.data,"catalog-graph");}
+                try{out.graphPose=ObserveGraphLocalPose(graph->characterInstance,*out.data,"catalog-graph");}
                 catch(...){/* read-only diagnostic must not affect skeleton discovery */}
                 out.source="animation";return out;
             }
@@ -3860,6 +3886,16 @@ namespace {
                 " evidence="+ale::SkeletonEvidenceName(evidence)+" skeletonSource="+snapshot.source+
                 "; private pose only, no native publication");
             if(snapshot.source=="animation"){
+                try{
+                    const auto prefix=ale::InspectPrefixCandidate(asset,*graphSkeleton,*graphSkeleton);
+                    const bool allowHypothesis=prefix.status==ale::PrefixCandidateStatus::UnnamedHypothesis||
+                        prefix.status==ale::PrefixCandidateStatus::PartiallyNamedHypothesis||
+                        prefix.status==ale::PrefixCandidateStatus::FullyNamedCandidate;
+                    // The experiment does not authorize either explicit or omitted
+                    // mapping for normal sessions. Named conflicts block a prefix trial.
+                    ReportSnapshotAdapter(asset.clip,asset.binding,*graphSkeleton,
+                        snapshot.graphPose,allowHypothesis,"catalog-ID-"+std::to_string(id));
+                }catch(...){Log("HKX live stage 190: INCONCLUSIVE catalog adapter exception");}
                 try{ProbeCatalogPlaybackFrames(payload,*graphSkeleton);}
                 catch(const std::exception&){Log("HKX live stage 179: INCONCLUSIVE private frame diagnostic exception");}
                 Log("HKX live stage 180: OBSERVED graph rig="+snapshot.rigName+
