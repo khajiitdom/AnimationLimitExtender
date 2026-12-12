@@ -86,6 +86,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/CommonRigPrefixTests.cpp -o /tmp/ALECommonRigPrefixTests
           /tmp/ALECommonRigPrefixTests
+      - name: Run isolated partial track prototype regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/PartialTrackProbeTests.cpp -o /tmp/ALEPartialTrackProbeTests
+          /tmp/ALEPartialTrackProbeTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
