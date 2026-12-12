@@ -33,6 +33,8 @@
 #include "CatalogFrameProbe.h"
 #include "RigResourceEvidence.h"
 #include "ResourceMappingEvidence.h"
+#include "ActiveMappingEvidence.h"
+#include "PartialTrackProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
 #include "IndependentRegistry.h"
@@ -77,7 +79,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.65 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.66 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -695,6 +697,8 @@ namespace {
         return true;
     }
 
+    void ObserveActiveMapping(const ale::ClipSidecar::Identity& key,std::uint16_t before,
+        RE::hkbClipGenerator* clip,const RE::hkbContext& context);
     struct ActivationScope {
         ale::ClipSidecar::Identity key{};
         std::uint16_t source=0xffff;
@@ -940,6 +944,10 @@ namespace {
                     std::to_string(bool(clipBinding))+"; observation only");
             }catch(...){}
         }
+        if(attached){
+            try{ObserveActiveMapping(key,native,clip,context);}
+            catch(...){/* diagnostic must not interrupt native activation */}
+        }
         sidecar.retire();
         if(attached){
             try {Log("HKX live stage 91: "+std::string(activeScope==prior&&!sidecar.resolve(key,native)?"PASS":"INCONCLUSIVE")+
@@ -1097,6 +1105,129 @@ namespace {
         if (evidence) { evidence->animation = animation; evidence->state = animation ? ale::Residency::resident : ale::Residency::partial; }
         out << " animation=0x" << animation;
         return out.str();
+    }
+
+    // Read only existing, call-scoped control/binding data. No extra
+    // activation, native method call, retained pointer or graph lock.
+    void ObserveActiveMapping(const ale::ClipSidecar::Identity& key,std::uint16_t before,
+        RE::hkbClipGenerator* clip,const RE::hkbContext& context){
+        ale::ClipSidecar::Identity after{};
+        std::uint16_t index=0xffff;
+        if(!CaptureClipIdentity(clip,context,key.scope,after,index)||
+           after.clip!=key.clip||after.character!=key.character||
+           after.behavior!=key.behavior||after.set!=key.set)return;
+        ale::BindingObservation slot{};
+        LoaderBindingSnapshot(after.character,index,&slot);
+        if(slot.state!=ale::Residency::resident||slot.set!=after.set)return;
+        std::uintptr_t control=0,vt=0,controlBinding=0,clipBinding=0,mapper=0;
+        if(!ReadValue(after.clip+0x88,control)||!control||!ReadValue(control,vt)||
+           vt!=reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr))+0xbd9230+0xdb1088||
+           !ReadValue(control+0x38,controlBinding)||!controlBinding||
+           !ReadValue(after.clip+0xa0,clipBinding)||
+           !ReadValue(after.clip+0x98,mapper))return;
+        const REL::Relocation<std::uintptr_t> bindingVT{RE::VTABLE_hkaAnimationBinding[0]};
+        const REL::Relocation<std::uintptr_t> splineVT{RE::VTABLE_hkaSplineCompressedAnimation[0]};
+        struct NativeArray {std::uintptr_t data=0;std::uint32_t count=0,capacity=0;};
+        static_assert(sizeof(NativeArray)==16);
+        auto array=[&](std::uintptr_t address,NativeArray& a){
+            return ReadValue(address,a)&&a.count<=4096&&
+                (a.capacity&0x3fffffffu)>=a.count&&(!a.count||a.data);
+        };
+        auto readBinding=[&](std::uintptr_t address,ale::SplinePoseBinding& out,
+            std::uintptr_t& animation){
+            std::uintptr_t type=0,name=0;
+            std::uint32_t tracks=0,floats=0;
+            std::uint8_t blend=0;
+            if(!ReadValue(address,type)||type!=bindingVT.address()||
+               !ReadValue(address+0x10,name)||!name||
+               !ReadSmallString(name&~std::uintptr_t{1},out.skeletonName)||
+               !std::all_of(out.skeletonName.begin(),out.skeletonName.end(),
+                   [](unsigned char c){return c>=32&&c<127;})||
+               !ReadValue(address+0x18,animation)||!animation||
+               !ReadValue(animation,type)||type!=splineVT.address()||
+               !ReadValue(animation+0x18,tracks)||tracks>4096||
+               !ReadValue(animation+0x1c,floats)||floats>4096||
+               !ReadValue(address+0x40,blend))return false;
+            out.transforms=tracks;out.floats=floats;out.blend=blend;
+            auto copy=[&](std::uintptr_t field,std::vector<std::uint16_t>& map){
+                NativeArray a;
+                if(!array(field,a))return false;
+                map.resize(a.count);
+                SIZE_T copied=0;
+                if(a.count&&(!::ReadProcessMemory(::GetCurrentProcess(),
+                    reinterpret_cast<const void*>(a.data),map.data(),map.size()*sizeof(std::uint16_t),&copied)||
+                    copied!=map.size()*sizeof(std::uint16_t)))return false;
+                NativeArray confirm;
+                return array(field,confirm)&&confirm.data==a.data&&
+                    confirm.count==a.count&&confirm.capacity==a.capacity;
+            };
+            return copy(address+0x20,out.transformMap)&&copy(address+0x30,out.floatMap);
+        };
+        ale::ActiveMappingObservation observation;
+        std::uintptr_t slotAnimation=0,controlAnimation=0;
+        NativeArray transformWeights,floatWeights;
+        if(!readBinding(slot.binding,observation.slot,slotAnimation)||
+           !readBinding(controlBinding,observation.control,controlAnimation)||
+           !array(control+0x18,transformWeights)||!array(control+0x28,floatWeights)){
+            Log("HKX live stage 185: SKIP active control binding/array shape unavailable scope="+
+                std::to_string(key.scope));return;
+        }
+        // Recheck the call's clip, slot and control links after the copy.
+        ale::BindingObservation again{};
+        LoaderBindingSnapshot(after.character,index,&again);
+        ale::ClipSidecar::Identity finalKey{};
+        std::uint16_t finalIndex=0xffff;
+        std::uintptr_t c2=0,b2=0,cb2=0,m2=0,a2=0,vt2=0;
+        observation.stableIdentity=CaptureClipIdentity(clip,context,key.scope,finalKey,finalIndex)&&
+            finalIndex==index&&finalKey.clip==after.clip&&finalKey.character==after.character&&
+            finalKey.behavior==after.behavior&&finalKey.set==after.set&&
+            again.state==ale::Residency::resident&&again.set==slot.set&&again.wrapper==slot.wrapper&&
+            again.binding==slot.binding&&again.animation==slotAnimation&&slot.animation==slotAnimation&&
+            ReadValue(after.clip+0x88,c2)&&c2==control&&ReadValue(control,vt2)&&vt2==vt&&
+            ReadValue(control+0x38,b2)&&b2==controlBinding&&
+            ReadValue(after.clip+0xa0,cb2)&&cb2==clipBinding&&
+            ReadValue(after.clip+0x98,m2)&&m2==mapper&&
+            ReadValue(controlBinding+0x18,a2)&&a2==controlAnimation;
+        observation.clipUsesControlBinding=clipBinding==controlBinding;
+        observation.sameSlotBinding=slot.binding==controlBinding;
+        observation.sameAnimation=slotAnimation==controlAnimation;
+        observation.mapperPresent=mapper!=0;
+        observation.transformWeights=transformWeights.count;
+        observation.floatWeights=floatWeights.count;
+        const auto status=ale::InspectActiveMapping(observation);
+        Log("HKX live stage 185: OBSERVED scope="+std::to_string(key.scope)+
+            " indexBefore="+std::to_string(before)+" indexAfter="+std::to_string(index)+
+            " evidence="+ale::ActiveMappingName(status)+
+            " stableIdentity="+std::to_string(observation.stableIdentity)+
+            " clipControlBinding="+std::to_string(observation.clipUsesControlBinding)+
+            " slotControlBinding="+std::to_string(observation.sameSlotBinding)+
+            " sameAnimation="+std::to_string(observation.sameAnimation)+
+            " mapperPresent="+std::to_string(observation.mapperPresent)+
+            " slotTracks="+std::to_string(observation.slot.transforms)+
+            " controlTracks="+std::to_string(observation.control.transforms)+
+            " slotTransformMap="+std::to_string(observation.slot.transformMap.size())+
+            " controlTransformMap="+std::to_string(observation.control.transformMap.size())+
+            " slotFloatMap="+std::to_string(observation.slot.floatMap.size())+
+            " controlFloatMap="+std::to_string(observation.control.floatMap.size())+
+            " transformWeights="+std::to_string(observation.transformWeights)+
+            " floatWeights="+std::to_string(observation.floatWeights)+
+            "; call-scoped metadata only, no effective bone order proven");
+        if(observation.stableIdentity){
+            auto list=[](const std::vector<std::uint16_t>& map){
+                std::string s;
+                for(std::size_t i=0;i<map.size()&&i<256;++i)
+                    s+=(i?",":"")+std::to_string(map[i]);
+                if(map.size()>256)s+=",truncated";
+                return s;
+            };
+            Log("HKX live stage 186: OBSERVED scope="+std::to_string(key.scope)+
+                " skeleton="+observation.control.skeletonName+
+                " slotMap=["+list(observation.slot.transformMap)+
+                "] controlMap=["+list(observation.control.transformMap)+
+                "] slotFloats=["+list(observation.slot.floatMap)+
+                "] controlFloats=["+list(observation.control.floatMap)+
+                "]; metadata, no graph publication");
+        }
     }
 
     // Isolated x64 experiment, not a patch to Skyrim. Windows x64 ABI:
@@ -3704,8 +3835,30 @@ namespace {
                         " floats="+std::to_string(skeleton.floatNames.size())+
                         "; object parsed, rig role not selected");
                     ReportSkeletonOrder(skeleton,label);
-                    if(graphSkeleton&&snapshot.source=="animation")
+                    if(graphSkeleton&&snapshot.source=="animation"){
                         ReportHierarchyCandidate(skeleton,*graphSkeleton,asset.binding.transforms,label);
+                        const auto common=ale::InspectCommonRigPrefix(skeleton,*graphSkeleton);
+                        if(common.valid){
+                            const auto prefix=ale::InspectPrefixCandidate(asset,skeleton,*graphSkeleton);
+                            const auto dry=ale::ProbePartialTrackHypothesis(asset,skeleton,*graphSkeleton);
+                            Log("HKX live stage 187: OBSERVED "+label+
+                                " commonBones="+std::to_string(common.bones)+
+                                " commonFloats="+std::to_string(common.floatSlots)+
+                                " commonLockDifferences="+std::to_string(common.lockMismatches)+
+                                " commonReferenceCompared="+std::to_string(common.referenceCompared)+
+                                " commonTranslationError="+std::to_string(common.referenceErrors.translation.value)+
+                                " commonRotationErrorDegrees="+std::to_string(common.referenceErrors.rotationDegrees.value)+
+                                " commonScaleError="+std::to_string(common.referenceErrors.scale.value)+
+                                " prefixStatus="+std::to_string(static_cast<unsigned>(prefix.status))+
+                                " namedTracks="+std::to_string(prefix.namedTracks)+
+                                " hypothesisFrameStatus="+std::to_string(static_cast<unsigned>(dry.status))+
+                                " samples="+std::to_string(dry.samples)+
+                                " animatedBones="+std::to_string(dry.animatedBones)+
+                                " untouchedBones="+std::to_string(dry.untouchedBones)+
+                                " untouchedFloats="+std::to_string(dry.untouchedFloats)+
+                                "; isolated hypothesis only, mappingAuthorized=0 nativePlaybackVerified=0");
+                        }
+                    }
                 }
                 // Compare each resource object to the owned live snapshot
                 // after the graph manager lock has been released.
