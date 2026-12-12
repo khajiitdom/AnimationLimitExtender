@@ -1,5 +1,6 @@
 #pragma once
 #include "GraphPoseEvidence.h"
+#include "ClipProducerEvidence.h"
 #include "MappedPlaybackEvidence.h"
 #include "MappingSemantics.h"
 #include <limits>
@@ -67,7 +68,7 @@ public:
     }
     std::optional<Ticket> begin(ClipCaptureKey key,
         std::shared_ptr<const PreparedSplinePlayback> asset,const SkeletonData& target,
-        ClipOutputOrigin origin){
+        ClipOutputOrigin origin,bool nativeFloatClock=false){
         if(active_||!key.asset||!key.rig||!key.graphGeneration||!key.clipInstance||
            !asset||!isolated(origin)||next_==(std::numeric_limits<std::uint64_t>::max)()||
            !ValidateSkeletonSnapshot(target)||!UniqueRigNames(target)||
@@ -78,9 +79,9 @@ public:
            shape!=M::OmittedPartial&&shape!=M::OmittedEqual)return {};
         const auto d=asset->clip.duration;
         if(!std::isfinite(d)||d<=0)return {};
-        std::vector<double> times={0,d*.125,d*.25,d*.5,d*.75,d*.875,d};
-        for(std::size_t i=1;i<times.size();++i)if(times[i]<=times[i-1])return {};
-        target_=target;asset_=std::move(asset);origin_=origin;schedule_=std::move(times);
+        auto times=ClipSampleSchedule(d,nativeFloatClock);
+        if(!times)return {};
+        target_=target;asset_=std::move(asset);origin_=origin;schedule_=std::move(*times);
         samples_=TimedPoseReference{};samples_.duration=d;samples_.tracks=target.reference.size();
         failed_=false;active_=Ticket{key,next_++};return active_;
     }

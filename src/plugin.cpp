@@ -37,6 +37,7 @@
 #include "GraphPoseEvidence.h"
 #include "SnapshotPoseAdapter.h"
 #include "NativeReadinessEvidence.h"
+#include "ClipProducerEvidence.h"
 #include "PartialTrackProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
@@ -82,7 +83,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.73 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.74 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -817,8 +818,36 @@ namespace {
         }
         return false;
     }
+    // CommonLib v3.7.0 labels virtual slot 0x17 Generate. Its
+    // declaration is NOT a validated output ABI. Record only a bounded
+    // native image function range; do not call or replace the entry.
+    void AuditClipProducer(){
+        const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
+        const auto module=::GetModuleHandleW(nullptr);
+        const auto base=reinterpret_cast<std::uintptr_t>(module);
+        std::uintptr_t entry=0;
+        if(!ReadValue(table.address()+0x17*8,entry)||!entry||
+           !ExecutableInModule(entry,module)){
+            Log("HKX live stage 194: INCONCLUSIVE Generate entry not direct native image; no hook or invocation");return;
+        }
+        DWORD64 imageBase=0;
+        const auto fn=::RtlLookupFunctionEntry(static_cast<DWORD64>(entry),&imageBase,nullptr);
+        if(!fn||imageBase!=base||fn->EndAddress<=fn->BeginAddress||
+           entry!=base+fn->BeginAddress||fn->EndAddress-fn->BeginAddress>0x8000u){
+            Log("HKX live stage 194: INCONCLUSIVE Generate function range unavailable; no invocation");return;
+        }
+        const auto extent=fn->EndAddress-fn->BeginAddress;
+        std::ostringstream line;
+        line<<"HKX live stage 194: OBSERVED candidate=Generate slot=23 RVA=0x"<<std::hex
+            <<fn->BeginAddress<<" extent=0x"<<extent<<"; function boundary metadata, output ABI unverified";
+        Log(line.str());
+        // Reuse bounded existing read-only trace mechanism for the native
+        // code prefix. Its fixed window is diagnostic, not a disassembly.
+        SnapshotLoaderEntry(entry,"clip producer Generate candidate");
+    }
     void AuditClipLifecycle() {
         if(lifecycleCaptured.exchange(true))return;
+        AuditClipProducer();
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
         unsigned valid=0;
         for(unsigned slot:std::array<unsigned,4>{0,4,5,7}){
@@ -1197,6 +1226,34 @@ namespace {
         observation.mapperPresent=mapper!=0;
         observation.transformWeights=transformWeights.count;
         observation.floatWeights=floatWeights.count;
+        // Same-call clock snapshots only, not a Generate invocation.
+        auto clock=[&](ale::ClipClockFields& x){
+            return ReadValue(controlAnimation+0x14,x.duration)&&
+                ReadValue(after.clip+0xf0,x.localTime)&&ReadValue(after.clip+0xf4,x.time)&&
+                ReadValue(control+0x10,x.controlTime)&&ReadValue(after.clip+0x58,x.cropStart)&&
+                ReadValue(after.clip+0x5c,x.cropEnd)&&ReadValue(after.clip+0x60,x.startTime)&&
+                ReadValue(after.clip+0x64,x.speed)&&ReadValue(after.clip+0x68,x.enforcedDuration)&&
+                ReadValue(after.clip+0x72,x.mode)&&ReadValue(after.clip+0x73,x.flags)&&
+                ReadValue(after.clip+0xfc,x.bufferSize)&&ReadValue(after.clip+0x100,x.echoBufferSize);
+        };
+        ale::ClipClockFields cFirst{},cSecond{};
+        std::uintptr_t cNow=0,bNow=0,aNow=0;
+        const bool clockStable=observation.stableIdentity&&clock(cFirst)&&clock(cSecond)&&
+            ReadValue(after.clip+0x88,cNow)&&cNow==control&&
+            ReadValue(control+0x38,bNow)&&bNow==controlBinding&&
+            ReadValue(controlBinding+0x18,aNow)&&aNow==controlAnimation;
+        const auto clockEvidence=ale::InspectClipClock(cFirst,cSecond,clockStable);
+        Log("HKX live stage 195: "+std::string(clockEvidence.status==ale::ClipClockStatus::Observed?"OBSERVED":"INCONCLUSIVE")+
+            " scope="+std::to_string(key.scope)+" clockStatus="+std::to_string(static_cast<unsigned>(clockEvidence.status))+
+            " duration="+std::to_string(cFirst.duration)+" clipLocalTime="+std::to_string(cFirst.localTime)+
+            " clipTime="+std::to_string(cFirst.time)+" controlTime="+std::to_string(cFirst.controlTime)+
+            " cropStart="+std::to_string(cFirst.cropStart)+" cropEnd="+std::to_string(cFirst.cropEnd)+
+            " startTime="+std::to_string(cFirst.startTime)+" speed="+std::to_string(cFirst.speed)+
+            " enforcedDuration="+std::to_string(cFirst.enforcedDuration)+" mode="+std::to_string(cFirst.mode)+
+            " flags="+std::to_string(cFirst.flags)+" bufferSize="+std::to_string(cFirst.bufferSize)+
+            " echoBufferSize="+std::to_string(cFirst.echoBufferSize)+
+            " controlInDuration="+std::to_string(clockEvidence.controlInDuration)+
+            "; activation clocks only, no evaluated output or sample-time proof");
         const auto details=ale::DescribeActiveMapping(observation);
         const auto status=details.status;
         // The control's weight arrays were bounded above. Copy twice
