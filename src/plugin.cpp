@@ -34,6 +34,7 @@
 #include "RigResourceEvidence.h"
 #include "ResourceMappingEvidence.h"
 #include "ActiveMappingEvidence.h"
+#include "GraphPoseEvidence.h"
 #include "PartialTrackProbe.h"
 #include "GraphSkeletonCompat.h"
 #include "SkeletonRetryController.h"
@@ -79,7 +80,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.68 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.69 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1194,7 +1195,8 @@ namespace {
         observation.mapperPresent=mapper!=0;
         observation.transformWeights=transformWeights.count;
         observation.floatWeights=floatWeights.count;
-        const auto status=ale::InspectActiveMapping(observation);
+        const auto details=ale::DescribeActiveMapping(observation);
+        const auto status=details.status;
         Log("HKX live stage 185: OBSERVED scope="+std::to_string(key.scope)+
             " indexBefore="+std::to_string(before)+" indexAfter="+std::to_string(index)+
             " evidence="+ale::ActiveMappingName(status)+
@@ -1211,6 +1213,12 @@ namespace {
             " controlFloatMap="+std::to_string(observation.control.floatMap.size())+
             " transformWeights="+std::to_string(observation.transformWeights)+
             " floatWeights="+std::to_string(observation.floatWeights)+
+            " slotBlend="+std::to_string(observation.slot.blend)+
+            " controlBlend="+std::to_string(observation.control.blend)+
+            " slotIssue="+ale::MappingMetadataIssueName(details.slotIssue)+
+            " controlIssue="+ale::MappingMetadataIssueName(details.controlIssue)+
+            " transformWeightMismatch="+std::to_string(details.transformWeightMismatch)+
+            " floatWeightMismatch="+std::to_string(details.floatWeightMismatch)+
             "; call-scoped metadata only, no effective bone order proven");
         if(observation.stableIdentity){
             auto list=[](const std::vector<std::uint16_t>& map){
@@ -2262,6 +2270,66 @@ namespace {
     }
 
     std::optional<ale::SkeletonData> CopyGraphSkeleton(const RE::hkaSkeleton& s,std::string& reason);
+    // Called only with the existing manager update lock held. CommonLib
+    // declares poseLocal opaque; Active Ragdoll's Skyrim layout describes
+    // it as contiguous hkQsTransform values. Require exact skeleton count,
+    // alignment, two matching numeric copies and stable graph links.
+    // No calls to unknown native methods or graph writes.
+    void ObserveGraphLocalPose(const RE::hkbCharacter& character,
+        const ale::SkeletonData& target,const std::string& label){
+        const auto address=reinterpret_cast<std::uintptr_t>(&character);
+        std::uintptr_t pose=0,setup=0,behavior=0;
+        std::int32_t count=0;
+        if(!ReadValue(address+0x90,pose)||!ReadValue(address+0x98,count)||
+           !ReadValue(address+0x50,setup)||!ReadValue(address+0x58,behavior)||
+           !pose||!setup||!behavior||pose%16||count<=0||count>4096||
+           std::size_t(count)!=target.reference.size()){
+            Log("HKX live stage 188: INCONCLUSIVE source="+label+
+                " poseCount="+std::to_string(count)+" skeletonBones="+
+                std::to_string(target.reference.size())+" reason=pose-layout-or-count");return;
+        }
+        static_assert(sizeof(RE::hkQsTransform)==sizeof(ale::GraphPoseLanes));
+        std::vector<ale::GraphPoseLanes> first(count),second(count);
+        auto read=[&](auto& dst){
+            SIZE_T got=0;
+            const auto n=dst.size()*sizeof(ale::GraphPoseLanes);
+            return ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(pose),
+                dst.data(),n,&got)&&got==n;
+        };
+        if(!read(first)||!read(second)){
+            Log("HKX live stage 188: INCONCLUSIVE source="+label+" reason=pose-copy");return;
+        }
+        std::uintptr_t p2=0,s2=0,b2=0;
+        std::int32_t n2=0;
+        const bool stable=ReadValue(address+0x90,p2)&&p2==pose&&
+            ReadValue(address+0x98,n2)&&n2==count&&
+            ReadValue(address+0x50,s2)&&s2==setup&&
+            ReadValue(address+0x58,b2)&&b2==behavior;
+        const auto report=ale::InspectGraphPose(target,first,second,stable);
+        const auto& e=report.referenceErrors;
+        Log("HKX live stage 188: "+std::string(report.status==ale::GraphPoseStatus::Observed?"OBSERVED":"INCONCLUSIVE")+
+            " source="+label+" status="+ale::GraphPoseStatusName(report.status)+
+            " poseCount="+std::to_string(count)+" changedBones="+std::to_string(report.changedBones)+
+            " referenceCompared="+std::to_string(e.frames)+
+            " translationDelta="+std::to_string(e.translation.value)+
+            " rotationDeltaDegrees="+std::to_string(e.rotationDegrees.value)+
+            " scaleDelta="+std::to_string(e.scale.value)+
+            "; graph-local snapshot candidate, not an isolated clip or mapping proof");
+        if(report.status!=ale::GraphPoseStatus::Observed)return;
+        for(std::size_t i=0;i<report.bones.size();++i){
+            const auto& p=report.bones[i];
+            std::ostringstream line;
+            line<<std::setprecision(9)<<"  stage189 source="<<label<<" bone="<<i
+                <<" name="<<target.boneNames[i]<<" parent="<<target.parents[i]
+                <<" translation="<<p.translation[0]<<","<<p.translation[1]<<","<<p.translation[2]
+                <<" rotation="<<p.rotation[0]<<","<<p.rotation[1]<<","<<p.rotation[2]<<","<<p.rotation[3]
+                <<" scale="<<p.scale[0]<<","<<p.scale[1]<<","<<p.scale[2];
+            Log(line.str());
+        }
+        Log("HKX live stage 189: OBSERVED source="+label+
+            " indexedBones="+std::to_string(report.bones.size())+
+            " floatOutputAvailable=0 isolatedClip=0 mappingAuthorized=0 nativePlaybackVerified=0");
+    }
     void ProbeIndependentHKX(const std::string& name,const ale::BindingObservation& native) {
         if (liveReload) return;
         auto path=name;
@@ -3238,6 +3306,8 @@ namespace {
                 const auto target=skeleton?CopyGraphSkeleton(*skeleton,reason):std::nullopt;
                 if(!source||!target)Log("HKX live stage 177: SKIP serialized binding or current animation skeleton unavailable");
                 else{
+                    ObserveGraphLocalPose(*character,*target,
+                        "resident-probe-"+std::to_string(activeLiveProbe));
                     const auto evidence=ale::InspectResidentBinding(*source,observedBinding,*target,arraysMatch&&match&&identity);
                     Log("HKX live stage 177: OBSERVED evidence="+std::string(ale::ResidentBindingEvidenceName(evidence))+
                         " tracks="+std::to_string(source->transforms)+
@@ -3670,7 +3740,11 @@ namespace {
             if(!scaled)out.reason="animation:null";
             out.unscaled=unscaled?CopyGraphSkeleton(*unscaled,out.unscaledReason):std::nullopt;
             if(!unscaled)out.unscaledReason="null";
-            if(out.data){out.source="animation";return out;}
+            if(out.data){
+                try{ObserveGraphLocalPose(graph->characterInstance,*out.data,"catalog-graph");}
+                catch(...){/* read-only diagnostic must not affect skeleton discovery */}
+                out.source="animation";return out;
+            }
             if(out.unscaled){out.data=std::move(out.unscaled);out.source="unscaled";return out;}
             out.reason+="; unscaled:"+out.unscaledReason;
         }
