@@ -14,12 +14,15 @@ struct ClipCaptureKey {
     bool operator==(const ClipCaptureKey&)const=default;
 };
 enum class ClipCaptureStatus { Incomplete, Rejected, ExplicitCompared, OmittedCompared, Mismatch, Ambiguous };
+enum class ClipCaptureMode { Scheduled, Observed };
 struct ClipCaptureReport {
     ClipCaptureStatus status=ClipCaptureStatus::Incomplete;
     std::size_t samples=0;
     PoseComparison errors;
     MappedPlaybackStatus mappedStatus=MappedPlaybackStatus::InvalidInput;
     ClipOutputOrigin origin=ClipOutputOrigin::SyntheticIsolated;
+    ReferenceCoverage coverage=ReferenceCoverage::FullClip;
+    double firstTime=0,lastTime=0;
 };
 // Capture uses independent producer values, never a pose assembled from
 // the candidate track map by ALE. For omitted maps, split fit/holdout
@@ -41,6 +44,9 @@ private:
     std::vector<double> schedule_;
     TimedPoseReference samples_;
     bool failed_=false;
+    ClipCaptureMode mode_=ClipCaptureMode::Scheduled;
+    bool nativeFloatClock_=false;
+    std::uint64_t lastEvaluation_=0;
     static bool isolated(ClipOutputOrigin o){
         return o==ClipOutputOrigin::SyntheticIsolated||o==ClipOutputOrigin::ExternalIsolated;
     }
@@ -61,6 +67,7 @@ public:
     void invalidate() noexcept{
         active_.reset();asset_.reset();target_=SkeletonData{};
         schedule_.clear();samples_=TimedPoseReference{};failed_=false;
+        lastEvaluation_=0;mode_=ClipCaptureMode::Scheduled;nativeFloatClock_=false;
     }
     bool invalidate(const Ticket& t){
         if(!active_||*active_!=t)return false;
@@ -68,7 +75,7 @@ public:
     }
     std::optional<Ticket> begin(ClipCaptureKey key,
         std::shared_ptr<const PreparedSplinePlayback> asset,const SkeletonData& target,
-        ClipOutputOrigin origin,bool nativeFloatClock=false){
+        ClipOutputOrigin origin,bool nativeFloatClock=false,ClipCaptureMode mode=ClipCaptureMode::Scheduled){
         if(active_||!key.asset||!key.rig||!key.graphGeneration||!key.clipInstance||
            !asset||!isolated(origin)||next_==(std::numeric_limits<std::uint64_t>::max)()||
            !ValidateSkeletonSnapshot(target)||!UniqueRigNames(target)||
@@ -82,10 +89,15 @@ public:
         auto times=ClipSampleSchedule(d,nativeFloatClock);
         if(!times)return {};
         target_=target;asset_=std::move(asset);origin_=origin;schedule_=std::move(*times);
+        mode_=mode;nativeFloatClock_=nativeFloatClock;lastEvaluation_=0;
         samples_=TimedPoseReference{};samples_.duration=d;samples_.tracks=target.reference.size();
         failed_=false;active_=Ticket{key,next_++};return active_;
     }
+    bool awaitingObserved(const Ticket& t)const{
+        return active_&&*active_==t&&!failed_&&mode_==ClipCaptureMode::Observed&&samples_.times.size()<7;
+    }
     std::optional<double> nextTime(const Ticket& t)const{
+        if(mode_!=ClipCaptureMode::Scheduled)return {};
         if(!active_||*active_!=t||failed_||samples_.times.size()>=schedule_.size())return {};
         return schedule_[samples_.times.size()];
     }
@@ -108,16 +120,49 @@ public:
         samples_.transforms.insert(samples_.transforms.end(),graph.bones.begin(),graph.bones.end());
         samples_.times.push_back(*expected);return true;
     }
+    // Passive samples arrive at their actual producer-confirmed time, not
+    // at interpolated or activation times. Evaluation IDs are issued by
+    // the caller, not inferred from pointer values; they must agree
+    // across both copies and increase strictly within one capture.
+    bool appendObserved(const Ticket& ticket,ClipCaptureKey before,ClipCaptureKey after,
+        ClipOutputOrigin origin,double timeBefore,double timeAfter,
+        std::uint64_t evaluationBefore,std::uint64_t evaluationAfter,
+        std::span<const GraphPoseLanes> first,std::span<const GraphPoseLanes> second,
+        bool producerIsolationAsserted){
+        if(!awaitingObserved(ticket))return false;
+        if(before!=ticket.key||after!=ticket.key||origin!=origin_||!producerIsolationAsserted||
+           !evaluationBefore||evaluationBefore!=evaluationAfter||evaluationBefore<=lastEvaluation_||
+           !std::isfinite(timeBefore)||timeBefore!=timeAfter||timeBefore<0||
+           timeBefore>samples_.duration||
+           (nativeFloatClock_&&double(static_cast<float>(timeBefore))!=timeBefore)||
+           (!samples_.times.empty()&&timeBefore<=samples_.times.back())){
+            failed_=true;return false;
+        }
+        auto graph=InspectGraphPose(target_,first,second,true);
+        if(graph.status!=GraphPoseStatus::Observed){failed_=true;return false;}
+        samples_.transforms.insert(samples_.transforms.end(),graph.bones.begin(),graph.bones.end());
+        samples_.times.push_back(timeBefore);lastEvaluation_=evaluationBefore;return true;
+    }
     ClipCaptureReport compare(const Ticket& ticket)const{
         using S=ClipCaptureStatus;
         ClipCaptureReport out;out.origin=origin_;
         if(!active_||*active_!=ticket||failed_){out.status=S::Rejected;return out;}
         out.samples=samples_.times.size();
+        if(mode_==ClipCaptureMode::Observed)out.coverage=ReferenceCoverage::ObservedWindow;
+        if(out.samples){
+            out.firstTime=samples_.times.front();out.lastTime=samples_.times.back();
+        }
         if(out.samples!=schedule_.size())return out;
+        // A narrow observed window is insufficient even if the samples
+        // match. Half-duration is a conservative research threshold,
+        // not a full-clip certification. No endpoints are synthesized.
+        if(mode_==ClipCaptureMode::Observed&&out.lastTime-out.firstTime<samples_.duration*.5)
+            return out;
         const auto& binding=asset_->binding;
         if(binding.transformMap.empty()){
             auto result=VerifyMappedPlayback(*asset_,target_,subset({0,2,4,6}),
-                subset({0,1,3,5,6}),.01,.1,.001,true);
+                mode_==ClipCaptureMode::Observed?subset({1,3,5}):subset({0,1,3,5,6}),
+                .01,.1,.001,true,out.coverage);
             out.mappedStatus=result.status;out.errors=result.errors;
             out.status=result.status==MappedPlaybackStatus::Passed?S::OmittedCompared:
                 result.status==MappedPlaybackStatus::NoUniqueMapping?S::Ambiguous:

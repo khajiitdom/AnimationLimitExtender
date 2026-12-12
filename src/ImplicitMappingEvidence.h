@@ -5,6 +5,7 @@ namespace ale {
 // bone-indexed, unblended local poses of the SAME clip at exact times.
 // No mapping authorization: coincident trajectories, lockTranslation,
 // retargeting, blending, or wrong reference provenance can defeat inference.
+enum class ReferenceCoverage { FullClip, ObservedWindow };
 struct ImplicitMappingReport {
     struct Track {
         std::vector<std::uint16_t> candidates;
@@ -17,7 +18,7 @@ struct ImplicitMappingReport {
 inline std::optional<ImplicitMappingReport> InspectImplicitMapping(
     const SplineClip& clip,const TimedPoseReference& reference,
     double translationTolerance,double rotationTolerance,double scaleTolerance,
-    bool independentBoneOrderAsserted){
+    bool independentBoneOrderAsserted,ReferenceCoverage coverage=ReferenceCoverage::FullClip){
     const auto n=reference.times.size(),bones=reference.tracks;
     const PoseComparison zero;
     if(!independentBoneOrderAsserted||
@@ -25,7 +26,8 @@ inline std::optional<ImplicitMappingReport> InspectImplicitMapping(
        !ValidTimedReferenceShape(reference.duration,n,bones,0)||
        n<3||n>32||bones>512||reference.floatTracks||!reference.floats.empty()||
        reference.transforms.size()!=n*bones||clip.duration!=reference.duration||
-       reference.times.front()!=0||reference.times.back()!=clip.duration)return {};
+       (coverage==ReferenceCoverage::FullClip&&
+        (reference.times.front()!=0||reference.times.back()!=clip.duration)))return {};
     auto valid=[](const DecodedTransform& p){
         for(double x:p.translation)if(!std::isfinite(x))return false;
         for(double x:p.scale)if(!std::isfinite(x))return false;

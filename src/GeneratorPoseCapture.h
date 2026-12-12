@@ -66,13 +66,15 @@ struct GeneratorCaptureEvidence {
     double timeBefore=0,timeAfter=0;
     bool actualClipConfirmed=false,sampleTimeConfirmed=false,
         isolatedBeforePostProcessing=false,borrowedOutputLifetimeConfirmed=false;
+    std::uint64_t evaluationBefore=0,evaluationAfter=0;
 };
 inline bool AppendGeneratorPose(IsolatedClipCapture& capture,
     const IsolatedClipCapture::Ticket& ticket,ClipOutputOrigin origin,
     const GeneratorCaptureEvidence& evidence,std::size_t expectedBones,
     std::span<const std::byte> first,std::span<const std::byte> second){
     // An obsolete ticket may not invalidate the current capture.
-    if(!capture.nextTime(ticket))return false;
+    const bool observed=capture.awaitingObserved(ticket);
+    if(!observed&&!capture.nextTime(ticket))return false;
     const auto reject=[&](){capture.invalidate(ticket);return false;};
     if(!evidence.actualClipConfirmed||!evidence.sampleTimeConfirmed||
        !evidence.isolatedBeforePostProcessing||!evidence.borrowedOutputLifetimeConfirmed)
@@ -80,6 +82,9 @@ inline bool AppendGeneratorPose(IsolatedClipCapture& capture,
     auto a=DecodeGeneratorPose(first,expectedBones),b=DecodeGeneratorPose(second,expectedBones);
     if(a.status!=GeneratorPoseStatus::Observed||b.status!=GeneratorPoseStatus::Observed||
        a.capacity!=b.capacity||a.fraction!=b.fraction)return reject();
+    if(observed)return capture.appendObserved(ticket,evidence.before,evidence.after,origin,
+        evidence.timeBefore,evidence.timeAfter,evidence.evaluationBefore,evidence.evaluationAfter,
+        a.bones,b.bones,true);
     return capture.append(ticket,evidence.before,evidence.after,origin,
         evidence.timeBefore,evidence.timeAfter,a.bones,b.bones,true);
 }

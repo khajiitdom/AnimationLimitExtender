@@ -18,7 +18,7 @@ inline MappedPlaybackReport VerifyMappedPlayback(
     const PreparedSplinePlayback& asset,const SkeletonData& target,
     const TimedPoseReference& fit,const TimedPoseReference& holdout,
     double translationTolerance,double rotationTolerance,double scaleTolerance,
-    bool independentReferenceAsserted){
+    bool independentReferenceAsserted,ReferenceCoverage coverage=ReferenceCoverage::FullClip){
     MappedPlaybackReport out;
     const auto& b=asset.binding;
     const auto n=holdout.times.size(),bones=target.reference.size();
@@ -30,14 +30,16 @@ inline MappedPlaybackReport VerifyMappedPlayback(
        !ValidTimedReferenceShape(holdout.duration,n,bones,0)||
        holdout.duration!=asset.clip.duration||
        holdout.transforms.size()!=n*bones||
-       holdout.times.front()!=0||holdout.times.back()!=holdout.duration)return out;
+       (coverage==ReferenceCoverage::FullClip&&
+        (holdout.times.front()!=0||holdout.times.back()!=holdout.duration)))return out;
     for(std::size_t i=0;i<bones;++i)
         if(std::count(target.boneNames.begin(),target.boneNames.end(),target.boneNames[i])!=1)return out;
     // All holdout interior samples must be absent from the fit set.
     for(std::size_t i=0;i<n;++i){
         const auto t=holdout.times[i];
         if(!std::isfinite(t)||t<0||t>holdout.duration||(i&&t<=holdout.times[i-1]))return out;
-        if(i&&i+1<n&&std::find(fit.times.begin(),fit.times.end(),t)!=fit.times.end())return out;
+        if((coverage==ReferenceCoverage::ObservedWindow||(i&&i+1<n))&&
+           std::find(fit.times.begin(),fit.times.end(),t)!=fit.times.end())return out;
     }
     for(const auto& p:holdout.transforms){
         for(double v:p.translation)if(!std::isfinite(v))return out;
@@ -45,7 +47,7 @@ inline MappedPlaybackReport VerifyMappedPlayback(
         if(!NormalizeQuaternion(p.rotation))return out;
     }
     const auto evidence=InspectImplicitMapping(asset.clip,fit,
-        translationTolerance,rotationTolerance,scaleTolerance,true);
+        translationTolerance,rotationTolerance,scaleTolerance,true,coverage);
     if(!evidence||evidence->tracks.size()!=b.transforms)return out;
     const auto assignment=ResolveMappingAssignment(*evidence);
     if(assignment.status!=MappingAssignmentStatus::Unique){

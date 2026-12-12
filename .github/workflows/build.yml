@@ -126,6 +126,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/GeneratorPoseCaptureTests.cpp -o /tmp/ALEGeneratorPoseCaptureTests
           /tmp/ALEGeneratorPoseCaptureTests
+      - name: Run observed generator capture regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ObservedGeneratorCaptureTests.cpp -o /tmp/ALEObservedGeneratorCaptureTests
+          /tmp/ALEObservedGeneratorCaptureTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
