@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.71 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.73 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -306,3 +306,8 @@ add_executable(ALENativeReadinessEvidenceTests tests/NativeReadinessEvidenceTest
 target_include_directories(ALENativeReadinessEvidenceTests PRIVATE src)
 add_test(NAME ALENativeReadinessEvidenceTests COMMAND ALENativeReadinessEvidenceTests)
 set_tests_properties(ALENativeReadinessEvidenceTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALEIsolatedClipCaptureTests tests/IsolatedClipCaptureTests.cpp)
+target_include_directories(ALEIsolatedClipCaptureTests PRIVATE src)
+add_test(NAME ALEIsolatedClipCaptureTests COMMAND ALEIsolatedClipCaptureTests)
+set_tests_properties(ALEIsolatedClipCaptureTests PROPERTIES LABELS "integration;regression")

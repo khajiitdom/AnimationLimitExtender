@@ -114,6 +114,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/NativeReadinessEvidenceTests.cpp -o /tmp/ALENativeReadinessEvidenceTests
           /tmp/ALENativeReadinessEvidenceTests
+      - name: Run isolated clip capture protocol regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/IsolatedClipCaptureTests.cpp -o /tmp/ALEIsolatedClipCaptureTests
+          /tmp/ALEIsolatedClipCaptureTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
