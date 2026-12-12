@@ -70,6 +70,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/RigResourceEvidenceTests.cpp -o /tmp/ALERigResourceEvidenceTests
           /tmp/ALERigResourceEvidenceTests
+      - name: Run multi-skeleton parser regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/MultiSkeletonTests.cpp -o /tmp/ALEMultiSkeletonTests
+          /tmp/ALEMultiSkeletonTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

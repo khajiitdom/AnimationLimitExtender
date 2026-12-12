@@ -76,7 +76,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.60 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.61 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -3686,26 +3686,39 @@ namespace {
         for(const auto& path:paths){
             try{
                 auto resource=ReadCatalogSkeletonResource(path.c_str());
-                auto& skeleton=resource.skeleton;
-                Log("HKX live stage 181: "+std::string(skeleton?"OBSERVED":"INCONCLUSIVE")+
+                const auto& collection=resource.collection;
+                Log("HKX live stage 181: "+std::string(collection.complete()?"OBSERVED":"INCONCLUSIVE")+
                     " path="+path+" extent="+std::to_string(resource.extent)+
                     " skeletonObjects="+std::to_string(resource.objects)+" reason="+resource.reason+
                     "; resource discovery only");
-                if(!skeleton){
-                    Log("HKX live stage 173: SKIP skeleton resource unreadable or unsupported path="+path);
-                    continue;
+                for(const auto& entry:collection.entries){
+                    const auto label=path+" objectOffset="+std::to_string(entry.offset);
+                    if(!entry.skeleton){
+                        Log("HKX live stage 182: INCONCLUSIVE "+label+" reason="+entry.reason);
+                        continue;
+                    }
+                    const auto& skeleton=*entry.skeleton;
+                    Log("HKX live stage 182: OBSERVED "+label+
+                        " skeleton="+skeleton.name+" bones="+std::to_string(skeleton.boneNames.size())+
+                        " floats="+std::to_string(skeleton.floatNames.size())+
+                        "; object parsed, rig role not selected");
+                    ReportSkeletonOrder(skeleton,label);
+                    if(graphSkeleton&&snapshot.source=="animation")
+                        ReportHierarchyCandidate(skeleton,*graphSkeleton,asset.binding.transforms,label);
                 }
-                ReportSkeletonOrder(*skeleton,path);
-                if(graphSkeleton&&snapshot.source=="animation")
-                    ReportHierarchyCandidate(*skeleton,*graphSkeleton,asset.binding.transforms,path);
-                const auto evidence=ale::CheckSkeletonEvidence(asset,*skeleton);
-                auto step=ale::AdvanceNamedSkeletonPlayback(asset,*skeleton,0,asset.clip.duration*.5,false);
-                Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+
-                    " catalog ID="+std::to_string(id)+" path="+path+
-                    " skeleton="+skeleton->name+" bones="+std::to_string(skeleton->reference.size())+
-                    " floatSlots="+std::to_string(skeleton->referenceFloats.size())+
-                    " evidence="+ale::SkeletonEvidenceName(evidence)+
-                    "; portable pose only, no native publication");
+                // Do not route a multi-skeleton resource through playback
+                // until its role is independently resolved.
+                if(collection.complete()&&collection.objects==1){
+                    const auto& skeleton=*collection.entries.front().skeleton;
+                    const auto evidence=ale::CheckSkeletonEvidence(asset,skeleton);
+                    auto step=ale::AdvanceNamedSkeletonPlayback(asset,skeleton,0,asset.clip.duration*.5,false);
+                    Log("HKX live stage 173: "+std::string(step?"PASS":"INCONCLUSIVE")+
+                        " catalog ID="+std::to_string(id)+" path="+path+
+                        " skeleton="+skeleton.name+" bones="+std::to_string(skeleton.reference.size())+
+                        " floatSlots="+std::to_string(skeleton.referenceFloats.size())+
+                        " evidence="+ale::SkeletonEvidenceName(evidence)+
+                        "; portable pose only, no native publication");
+                }else Log("HKX live stage 173: SKIP resource rig role unresolved path="+path);
             }catch(const std::exception& ex){
                 Log(std::string("HKX live stage 173: INCONCLUSIVE skeleton read exception: ")+ex.what());
             }

@@ -39,7 +39,7 @@ inline std::vector<std::string> RigResourceCandidates(std::string_view rig){
     return out;
 }
 struct SkeletonResourceResult {
-    std::optional<SkeletonData> skeleton;
+    SkeletonCollection collection;
     std::string reason;
     std::size_t extent=0,objects=0;
 };
@@ -66,9 +66,9 @@ SkeletonResourceResult ReadSkeletonResource(ReadPrefix readPrefix){
     if(!readPrefix(bytes)){out.reason="full-extent-read";return out;}
     const auto parsed=InspectPack(bytes,true);
     if(!parsed.fixups){out.reason="fixups:"+parsed.error;return out;}
-    out.objects=std::count_if(parsed.objects.begin(),parsed.objects.end(),
-        [](const auto& obj){return obj.name=="hkaSkeleton";});
-    out.skeleton=ReadSkeleton(bytes,parsed,&out.reason);
+    out.collection=ReadSkeletons(bytes,parsed);
+    out.objects=out.collection.objects;
+    out.reason=out.collection.reason;
     return out;
 }
 }

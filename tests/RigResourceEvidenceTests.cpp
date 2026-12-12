@@ -11,7 +11,7 @@ int main(){
         if(RigResourceCandidates(bad)!=fixed)return fail(3);
     unsigned reads=0;
     auto missing=ReadSkeletonResource([&](auto&){++reads;return false;});
-    if(missing.skeleton||missing.reason!="header-open-or-read"||reads!=1)return fail(4);
+    if(missing.collection.complete()||missing.reason!="header-open-or-read"||reads!=1)return fail(4);
     auto badMagic=ReadSkeletonResource([](auto&){return true;});
     if(badMagic.reason!="unsupported-magic")return fail(5);
     constexpr unsigned char magic[]={0x57,0xe0,0xe0,0x57,0x10,0xc0,0xc0,0x10};

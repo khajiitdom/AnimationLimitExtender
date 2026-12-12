@@ -232,7 +232,31 @@ static int VerifyMappedPlaybackFiles(int argc,char** argv){
         <<" externalProvenanceAsserted=1 mappingAuthorized=0 nativePlaybackVerified=0\n";
     return passed?0:1;
 }
+static int ListSkeletons(int argc,char** argv){
+    if(argc!=3){std::cerr<<"Usage: ALEHkxInspect --list-skeletons rig.hkx\n";return 2;}
+    std::error_code ec;auto size=fs::file_size(argv[2],ec);
+    if(ec||size<64||size>ale::PackMax)return 2;
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    std::ifstream in(argv[2],std::ios::binary);
+    if(!in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(size)))return 2;
+    auto collection=ale::ReadSkeletons(bytes,ale::InspectPack(bytes,true));
+    std::cout<<"skeletonObjects="<<collection.objects<<" complete="<<collection.complete()
+        <<" reason="<<collection.reason<<" rigRoleSelected=0\n";
+    for(const auto& entry:collection.entries){
+        std::cout<<"objectOffset="<<entry.offset;
+        if(!entry.skeleton){std::cout<<" rejected="<<entry.reason<<"\n";continue;}
+        const auto& s=*entry.skeleton;
+        std::cout<<" skeleton="<<s.name<<" bones="<<s.boneNames.size()
+            <<" floats="<<s.floatNames.size()<<"\n";
+        for(std::size_t i=0;i<s.boneNames.size();++i)
+            std::cout<<"  bone="<<i<<" parent="<<s.parents[i]<<" name="<<s.boneNames[i]<<"\n";
+        for(std::size_t i=0;i<s.floatNames.size();++i)
+            std::cout<<"  float="<<i<<" name="<<s.floatNames[i]<<"\n";
+    }
+    return collection.complete()?0:1;
+}
 int main(int argc,char** argv){
+    if(argc>1&&std::string_view(argv[1])=="--list-skeletons")return ListSkeletons(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--verify-mapped-playback")return VerifyMappedPlaybackFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--inspect-implicit-map")return InspectImplicitMapFiles(argc,argv);
     if(argc>1&&std::string_view(argv[1])=="--compare-samples")return CompareSampleFiles(argc,argv);

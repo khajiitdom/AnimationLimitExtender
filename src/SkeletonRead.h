@@ -59,8 +59,10 @@ inline std::optional<std::vector<std::uint16_t>> CompareSkeletonHierarchy(
     return map;
 }
 
-inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
-    const PackView& view,std::string* reason=nullptr){
+// Explicit object selection is for serialized inspection only. No rig role
+// is inferred from the ordinal or offset.
+inline std::optional<SkeletonData> ReadSkeletonAt(const std::vector<unsigned char>& bytes,
+    const PackView& view,std::size_t a,std::string* reason=nullptr){
     auto fail=[&](const char* why)->std::optional<SkeletonData>{
         if(reason)*reason=why;
         return {};
@@ -77,8 +79,8 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
     auto range=[&](std::size_t o,std::size_t n){
         auto end=limit(o);return end&&n<=*end-o;
     };
-    std::size_t a=0,n=0;
-    for(const auto& obj:view.objects)if(obj.name=="hkaSkeleton"){a=obj.offset;++n;}
+    const auto n=std::count_if(view.objects.begin(),view.objects.end(),
+        [&](const auto& obj){return obj.name=="hkaSkeleton"&&obj.offset==a;});
     if(n!=1||!range(a,120))return fail("skeleton-object-count-or-range");
     std::map<std::size_t,std::size_t> links;
     for(const auto& e:view.pointers)if(!links.emplace(e.source,e.target).second)return fail("duplicate-fixup");
@@ -123,6 +125,15 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
         if(regions[i].size&&regions[j].size&&
            regions[i].start<regions[j].start+regions[j].size&&
            regions[j].start<regions[i].start+regions[i].size)return fail("overlapping-skeleton-regions");
+    // A selected object's fixed regions must not alias another skeleton's
+    // header. Shared array/string storage is not assumed to be exclusive.
+    for(const auto& obj:view.objects){
+        if(obj.name!="hkaSkeleton"||obj.offset==a)continue;
+        if(!range(obj.offset,120))return fail("other-skeleton-object-range");
+        for(const auto& region:regions)
+            if(region.size&&region.start<obj.offset+120&&
+               obj.offset<region.start+region.size)return fail("overlapping-skeleton-object");
+    }
     auto real=[&](std::size_t o){float v;std::memcpy(&v,bytes.data()+o,4);return double(v);};
     SkeletonData out;out.name=std::move(*name);
     for(std::size_t i=0;i<bones->count;++i){
@@ -151,6 +162,64 @@ inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>
         if(!slot||!std::isfinite(value))return fail("float-slot-or-reference");
         out.floatNames.push_back(std::move(*slot));out.referenceFloats.push_back(value);
     }
+    return out;
+}
+
+// Keep existing single-object consumers fail-closed on ambiguous resources.
+inline std::optional<SkeletonData> ReadSkeleton(const std::vector<unsigned char>& bytes,
+    const PackView& view,std::string* reason=nullptr){
+    if(reason)reason->clear();
+    if(!view.fixups||view.extent!=bytes.size()){
+        if(reason)*reason="invalid-pack-view";
+        return {};
+    }
+    std::size_t offset=0,count=0;
+    for(const auto& obj:view.objects)if(obj.name=="hkaSkeleton"){offset=obj.offset;++count;}
+    if(count!=1){
+        if(reason)*reason="skeleton-object-count-or-range";
+        return {};
+    }
+    return ReadSkeletonAt(bytes,view,offset,reason);
+}
+struct SkeletonObjectResult {
+    std::size_t offset=0;
+    std::optional<SkeletonData> skeleton;
+    std::string reason;
+};
+struct SkeletonCollection {
+    std::size_t objects=0;
+    std::vector<SkeletonObjectResult> entries;
+    std::string reason;
+    bool complete()const{
+        return reason.empty()&&objects>0&&entries.size()==objects&&
+            std::all_of(entries.begin(),entries.end(),[](const auto& e){return e.skeleton.has_value();});
+    }
+};
+// Enumerate all declared skeleton objects, never automatically choose one.
+// Bounded diagnostic count, unrelated to animation inventory capacity.
+inline SkeletonCollection ReadSkeletons(const std::vector<unsigned char>& bytes,const PackView& view){
+    SkeletonCollection out;
+    if(!view.fixups||view.extent!=bytes.size()){
+        out.reason="invalid-pack-view";return out;
+    }
+    out.objects=std::count_if(view.objects.begin(),view.objects.end(),
+        [](const auto& obj){return obj.name=="hkaSkeleton";});
+    if(!out.objects||out.objects>16){
+        out.reason="skeleton-object-count-budget";return out;
+    }
+    std::vector<std::size_t> offsets;
+    for(const auto& obj:view.objects)if(obj.name=="hkaSkeleton")offsets.push_back(obj.offset);
+    auto ordered=offsets;std::sort(ordered.begin(),ordered.end());
+    for(std::size_t i=1;i<ordered.size();++i)
+        if(ordered[i]-ordered[i-1]<120){
+            out.reason="duplicate-or-overlapping-skeleton-headers";return out;
+        }
+    for(auto offset:offsets){
+        SkeletonObjectResult entry;entry.offset=offset;
+        entry.skeleton=ReadSkeletonAt(bytes,view,offset,&entry.reason);
+        out.entries.push_back(std::move(entry));
+    }
+    if(!out.complete())out.reason="incomplete-skeleton-collection";
     return out;
 }
 }
