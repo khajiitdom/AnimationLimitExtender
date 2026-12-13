@@ -7,9 +7,9 @@
 | Item | Current state |
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
-| Current code version | v0.10.93, boundary-check build fix on v0.10.92 ([de6c386](https://github.com/khajiitdom/AnimationLimitExtender/commit/de6c386e9483d9f374c3ecdddfad1d6caf45603b)) |
-| Last explicitly reported successful baseline | v0.10.90 / rollback baseline; v0.10.92 CI failed at GCC 15 array-bounds warning after ledger test passed; v0.10.93 targeted local GCC 14.2 test passed, full CI pending |
-| Configured tests | 72 CTest targets in v0.10.93; target count is not a verified pass count |
+| Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
+| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 CI pending |
+| Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
 | Product target | +200,000 initially, eventually +1,000,000 playable animation identities, including Pandora-generated, original OAR 64K and Animation Injector in the same installation |
@@ -20,7 +20,7 @@
 ## 1. Product requirements — do not change these implicitly
 
 - ALE must expand actual available animation capacity, not simply count HKX files or create an offline registry.
-- Preserve original Open Animation Replacer (OAR) with its 64K option and normal condition, priority, variant, interrupt and synchronized-animation behavior. Do not require the user to replace original OAR with an experimental companion or fork.
+- Preserve original Open Animation Replacer (OAR) with its 64K option and normal condition, priority, variant, interrupt and synchronized-animation behavior. Do not require the final user to replace original OAR with an experimental companion or fork. Owner explicitly approved source-level experimental OAR and Injector integration on a separate branch on 2026-12-13; final official-version compatibility remains the goal.
 - Preserve Animation Injector's ordinary and paired actions, behavior/animation-data registration, event dispatch and playback. Preserve Pandora-generated behavior and animation identities, including movement and BFCO attacks.
 - Validate OStim, BFCO, HipGuard, ordinary idle/walk/run/jump, blending, transitions, root motion, paired/synchronized animations and save/load or graph teardown. Do not claim compatibility based on DLL coexistence alone.
 - User should not manually convert HKX files, add ALE-specific animation configs, edit OAR or Injector, or select assets by ALE IDs during normal gameplay.
@@ -613,3 +613,6 @@ Native-extension research remains the primary direction; no new private pose API
 
 ## v0.10.93 — CI only: explicit namespace and vector bounds checks
 v0.10.92 registration identity ledger passed on CI; GCC 15 then rejected the inlined ExtendedIndexTable::lookup(T::limit) with -Werror=array-bounds despite the size guard. Use a shared explicit namespace bound check (including reserved IDs), instance-size check and vector::at in put/lookup. Keep -Werror and all original one-million-additional-ID tests, add empty, small, oversized table and UINT32_MAX cases. Targeted equivalent regression compiled and ran locally using GCC 14.2 with -std=c++23 -O2 -Wall -Wextra -Werror -pedantic; also passed ASan/UBSan. Exact GCC 15 and Windows CI not yet verified. No native code behavior change beyond diagnostic table checks; 72 CTest targets; no runtime or INI changes. No capacity or progress increase.
+
+## v0.10.94 — Experimental coordinated registration branch (CI only)
+Owner approved source-level OAR and Animation Injector cooperation for prototypes. Branch experimental/coordinated-native-extension from verified v0.10.93; main remains unchanged. Introduce copied candidate record/copy C ABI, kind-separated project labels and producer identities. Add pinned source adapters for OAR rejected binding paths, Injector rejected binding paths and Injector rejected motion-data clips. They only preserve rejected-request metadata: upstream native return values and limits are unchanged, no selection or native binding changes. The tokens are process-local candidates, not usable native indices or per-project animation counts. No supported backend yet; no Pandora adapter yet. CI compiles portable contract and checks adapter application to pinned upstream sources, not full upstream DLL builds. 73 configured CTest targets; CI pending. See integrations/cooperative/README.md. No runtime test or capacity/progress increase.

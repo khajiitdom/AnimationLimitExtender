@@ -150,6 +150,30 @@ jobs:
           /tmp/ALEExtendedIndexTests
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ClipSidecarTests.cpp -o /tmp/ALEClipSidecarTests
           /tmp/ALEClipSidecarTests
+      - name: Test cooperative registration contract
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/CooperativeCandidatesTests.cpp -o /tmp/ALECooperativeCandidatesTests
+          /tmp/ALECooperativeCandidatesTests
+      - name: Checkout pinned OAR source
+        uses: actions/checkout@v4
+        with:
+          repository: ersh1/OpenAnimationReplacer
+          ref: f4e7688b065175aff70aa523073857911e15aca3
+          path: upstream-oar
+          persist-credentials: false
+      - name: Checkout pinned Animation Injector source
+        uses: actions/checkout@v4
+        with:
+          repository: skypia0147-dev/Animation-Injector
+          ref: 83795a889f863c112b69912371a7aed99cf950f1
+          path: upstream-injector
+          persist-credentials: false
+      - name: Validate cooperative source adapters
+        run: |
+          python3 integrations/cooperative/apply.py oar upstream-oar
+          python3 integrations/cooperative/apply.py injector upstream-injector
+          git -C upstream-oar diff --check
+          git -C upstream-injector diff --check
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

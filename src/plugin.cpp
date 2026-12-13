@@ -46,6 +46,7 @@
 #include "RejectionRegistry.h"
 #include "RejectionSnapshots.h"
 #include "RegistrationIdentityLedger.h"
+#include "CooperativeCandidates.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -84,7 +85,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.93 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.94 - experimental coordinated registration");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -5521,6 +5522,20 @@ namespace {
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
+}
+
+namespace {
+    ale::CooperativeCandidates cooperativeCandidates;
+}
+extern "C" __declspec(dllexport) std::uint32_t ALE_RecordCandidateV1(
+    std::uint32_t kind,const char* project,std::uint32_t projectBytes,
+    const char* name,std::uint32_t nameBytes) noexcept {
+    return cooperativeCandidates.record(kind,project,projectBytes,name,nameBytes);
+}
+extern "C" __declspec(dllexport) std::uint32_t ALE_CopyCandidateV1(
+    std::uint32_t token,ALECandidateInfoV1* info,char* project,std::uint32_t projectCapacity,
+    char* name,std::uint32_t nameCapacity) noexcept {
+    return cooperativeCandidates.copy(token,info,project,projectCapacity,name,nameCapacity);
 }
 
 extern "C" __declspec(dllexport) std::uint32_t ALE_RecordOarOverflowV1(

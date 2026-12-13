@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.93 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.94 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -345,3 +345,7 @@ set_tests_properties(ALEConvertedPoseEvidenceTests PROPERTIES LABELS "integratio
 add_executable(ALERegistrationIdentityLedgerTests tests/RegistrationIdentityLedgerTests.cpp)
 target_include_directories(ALERegistrationIdentityLedgerTests PRIVATE src)
 add_test(NAME ALERegistrationIdentityLedgerTests COMMAND ALERegistrationIdentityLedgerTests)
+
+add_executable(ALECooperativeCandidatesTests tests/CooperativeCandidatesTests.cpp)
+target_include_directories(ALECooperativeCandidatesTests PRIVATE src)
+add_test(NAME ALECooperativeCandidatesTests COMMAND ALECooperativeCandidatesTests)
