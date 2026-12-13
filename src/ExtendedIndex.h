@@ -17,19 +17,23 @@ public:
     };
     explicit ExtendedIndexTable(Id count) : entries_(count<=limit?count:0) {}
     bool put(Id id, Entry entry) {
-        if (id>=entries_.size() || (id>=nativeCount && id<AdditionalIds::first) ||
-            !entry.wrapper || entries_[id]) return false;
-        entries_[id]=entry; return true;
+        if (!validId(id) || id>=entries_.size() || !entry.wrapper) return false;
+        auto& slot=entries_.at(id);
+        if(slot)return false;
+        slot=entry; return true;
     }
     std::optional<Entry> lookup(Id id) const {
-        if (id>=entries_.size()) return std::nullopt;
-        return entries_[id];
+        if (!validId(id) || id>=entries_.size()) return std::nullopt;
+        return entries_.at(id);
     }
     static std::optional<std::uint16_t> nativeIndex(Id id) {
         if (id>=nativeCount) return std::nullopt;
         return static_cast<std::uint16_t>(id);
     }
 private:
+    static constexpr bool validId(Id id) noexcept {
+        return id<limit && (id<nativeCount || id>=AdditionalIds::first);
+    }
     std::vector<std::optional<Entry>> entries_;
 };
 }

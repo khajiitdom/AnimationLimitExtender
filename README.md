@@ -7,9 +7,9 @@
 | Item | Current state |
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
-| Current code version | v0.10.92, implementation commit [de6c386](https://github.com/khajiitdom/AnimationLimitExtender/commit/de6c386e9483d9f374c3ecdddfad1d6caf45603b) |
-| Last explicitly reported successful baseline | v0.10.90 / rollback baseline; v0.10.92 CI result not yet confirmed at this handoff |
-| Configured tests | 72 CTest targets in v0.10.92; target count is not a verified pass count |
+| Current code version | v0.10.93, boundary-check build fix on v0.10.92 ([de6c386](https://github.com/khajiitdom/AnimationLimitExtender/commit/de6c386e9483d9f374c3ecdddfad1d6caf45603b)) |
+| Last explicitly reported successful baseline | v0.10.90 / rollback baseline; v0.10.92 CI failed at GCC 15 array-bounds warning after ledger test passed; v0.10.93 targeted local GCC 14.2 test passed, full CI pending |
+| Configured tests | 72 CTest targets in v0.10.93; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
 | Product target | +200,000 initially, eventually +1,000,000 playable animation identities, including Pandora-generated, original OAR 64K and Animation Injector in the same installation |
@@ -125,7 +125,7 @@ Overall estimate ~25% (heavier weight on the critical native work; not a mathema
 - Group related changes into larger sensible batches, avoid one tiny version per observation, prefer CI-only for portable changes. Ask for an in-game test only when it addresses a new concrete native question; load save and exit when sufficient, give explicit minimal steps if interaction is essential. Do not require duplicate runtime tests for unchanged paths.
 - Keep OAR original installed for normal gameplay; do not silently switch to a companion build. Maintain compatibility with original Injector and Pandora output.
 - Runtime log: Data/SKSE/Plugins/AnimationLimitExtender.runtime.log (may be in MO2 Overwrite or mod folder). Primary log: SKSE log directory/AnimationLimitExtender.log. User normally uploads runtime log for review; inspect exact file rather than requesting already supplied evidence.
-- v0.10.92 is CI-only. No new runtime test requested as of this handoff. Do not automatically request a test just because documentation changes trigger CI.
+- v0.10.92 and v0.10.93 are CI-only. No new runtime test requested as of this handoff. Do not automatically request a test just because documentation changes trigger CI.
 - When making code changes: update version consistently, keep history, use a normal fast-forward commit on main when authorized, and report exact SHA, functional effect, tests actually run, and limitations. Documentation-only changes do not need a version bump.
 
 ## 7. Resume in a new chat
@@ -610,3 +610,6 @@ The private sampling API commit is reverted; plugin version remains v0.10.90. Se
 
 ## v0.10.92 — CI only: native identity namespace consistency
 Native-extension research remains the primary direction; no new private pose API or slot-recycling implementation. Align ExtendedIndexTable's exclusive upper bound with AdditionalIds::defaultEnd (1065536), reject reserved IDs 65534/65535, validate ClipSidecar additional IDs against the same namespace. The existing target-project callback now retains copied ordered before/after registration names if the original prefix is preserved. Duplicate names retain distinct indices, callback generation is recorded, and append counts do not identify producer ownership. DefaultFemale/Actors\\Character only; no expansion to other project callbacks yet. This is read-only registration evidence and diagnostic namespace consistency, not a native allocator, selection adapter or extended lookup. Legacy VirtualRegistry/BindingPool remain separate experiments. No live reader modification or native pointer publication. 72 configured CTest targets; CI pending. No runtime test requested for this preparatory change.
+
+## v0.10.93 — CI only: explicit namespace and vector bounds checks
+v0.10.92 registration identity ledger passed on CI; GCC 15 then rejected the inlined ExtendedIndexTable::lookup(T::limit) with -Werror=array-bounds despite the size guard. Use a shared explicit namespace bound check (including reserved IDs), instance-size check and vector::at in put/lookup. Keep -Werror and all original one-million-additional-ID tests, add empty, small, oversized table and UINT32_MAX cases. Targeted equivalent regression compiled and ran locally using GCC 14.2 with -std=c++23 -O2 -Wall -Wextra -Werror -pedantic; also passed ASan/UBSan. Exact GCC 15 and Windows CI not yet verified. No native code behavior change beyond diagnostic table checks; 72 CTest targets; no runtime or INI changes. No capacity or progress increase.
