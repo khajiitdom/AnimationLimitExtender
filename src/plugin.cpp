@@ -83,7 +83,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.87 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.88 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -316,8 +316,14 @@ namespace {
             Log(line.str());
         }
     }
+    // Retain only bounded owned copies for phase-to-phase identity comparison.
+    // SKSE message callbacks and the existing live probe run serially.
+    // No executable writes or invocation of the candidate.
+    std::vector<unsigned char> converterBaseline,converterPrevious;
+    std::uintptr_t converterBaselineRva=0;
     void TraceOriginalLoaderEntries(bool clipProducer=false,
-        std::uintptr_t converter=0,std::size_t converterExtent=0) {
+        std::uintptr_t converter=0,std::size_t converterExtent=0,
+        const char* phase="LiveProbe") {
         // Recover original vtable pointers from the executable file instead
         // of bypassing Injector's live hooks. Read-only, no invocation.
         wchar_t path[32768]{};
@@ -356,14 +362,27 @@ namespace {
             const auto rva=converter>=base?converter-base:0;
             const auto* sec=rva&&converterExtent&&converterExtent<=0x8000?
                 sectionFor(rva,converterExtent):nullptr;
-            bool copied=false,stable=false,match=false;
+            bool copied=false,stable=false,match=false,diskStable=false,headersMatch=false;
+            bool priorAvailable=false,priorMatch=false,baselineAvailable=false,baselineMatch=false;
+            std::size_t differentBytes=0;
             std::uint32_t digest=2166136261u;
+            IMAGE_DOS_HEADER loadedDos{};
+            IMAGE_NT_HEADERS64 loadedNt{};
+            headersMatch=ReadValue(base,loadedDos)&&loadedDos.e_magic==IMAGE_DOS_SIGNATURE&&
+                loadedDos.e_lfanew==dos.e_lfanew&&
+                ReadValue(base+static_cast<std::uintptr_t>(dos.e_lfanew),loadedNt)&&
+                loadedNt.Signature==nt.Signature&&
+                loadedNt.FileHeader.Machine==nt.FileHeader.Machine&&
+                loadedNt.FileHeader.TimeDateStamp==nt.FileHeader.TimeDateStamp&&
+                loadedNt.FileHeader.NumberOfSections==nt.FileHeader.NumberOfSections&&
+                loadedNt.OptionalHeader.SizeOfImage==nt.OptionalHeader.SizeOfImage;
             if(sec&&(sec->Characteristics&IMAGE_SCN_MEM_EXECUTE)&&
                rva<nt.OptionalHeader.SizeOfImage&&
                converterExtent<=nt.OptionalHeader.SizeOfImage-rva&&
                ExecutableInModule(converter,exe)&&
                ExecutableInModule(converter+converterExtent-1,exe)){
-                std::vector<unsigned char> disk(converterExtent),first(converterExtent),second(converterExtent);
+                std::vector<unsigned char> disk(converterExtent),diskAgain(converterExtent),
+                    first(converterExtent),second(converterExtent);
                 SIZE_T n=0,m=0;
                 copied=readAt(std::uint64_t(sec->PointerToRawData)+rva-sec->VirtualAddress,
                     disk.data(),disk.size())&&
@@ -372,8 +391,20 @@ namespace {
                     ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(converter),
                         second.data(),second.size(),&m)&&m==second.size();
                 stable=copied&&first==second;
-                match=stable&&disk==first;
-                if(stable)for(auto byte:first)digest=(digest^byte)*16777619u;
+                diskStable=copied&&readAt(std::uint64_t(sec->PointerToRawData)+rva-sec->VirtualAddress,
+                    diskAgain.data(),diskAgain.size())&&diskAgain==disk;
+                match=stable&&diskStable&&disk==first;
+                if(stable){
+                    for(auto byte:first)digest=(digest^byte)*16777619u;
+                    if(diskStable)for(std::size_t i=0;i<first.size();++i)
+                        if(disk[i]!=first[i])++differentBytes;
+                    baselineAvailable=converterBaselineRva==rva&&converterBaseline.size()==first.size();
+                    priorAvailable=baselineAvailable&&converterPrevious.size()==first.size();
+                    baselineMatch=baselineAvailable&&converterBaseline==first;
+                    priorMatch=priorAvailable&&converterPrevious==first;
+                    if(!baselineAvailable){converterBaseline=first;converterBaselineRva=rva;}
+                    converterPrevious=first;
+                }
             }
             std::ostringstream line;
             line<<"HKX live stage 198: "<<(match?"OBSERVED":"INCONCLUSIVE")
@@ -382,6 +413,15 @@ namespace {
                 <<" stable="<<stable<<" diskMatchesLive="<<match
                 <<"; identity only, converter not invoked";
             Log(line.str());
+            std::ostringstream identity;
+            identity<<"HKX live stage 199: "<<(stable&&diskStable&&headersMatch?"OBSERVED":"INCONCLUSIVE")
+                <<" phase="<<phase<<" headerMetadataMatch="<<headersMatch
+                <<" diskStable="<<diskStable<<" differenceCountKnown="<<(stable&&diskStable)
+                <<" differingBytes="<<differentBytes<<" priorAvailable="<<priorAvailable
+                <<" priorMatches="<<priorMatch<<" baselineAvailable="<<baselineAvailable
+                <<" baselineMatches="<<baselineMatch
+                <<"; read-only, no ABI or cause attribution";
+            Log(identity.str());
             return;
         }
         const REL::Relocation<std::uintptr_t> loaderVT{RE::VTABLE_AnimationFileManagerSingleton[0]};
@@ -918,7 +958,7 @@ namespace {
     // without replacing the Generate chain. The source's scratch/coverage
     // argument and the exact engine output semantics are still unresolved.
     // Only inspect the candidate on the already supported runtime.
-    void AuditBoneConverter(){
+    void AuditBoneConverter(const char* phase="LiveProbe"){
         if(!nativeEnabled)return;
         const auto exe=::GetModuleHandleW(nullptr);
         const auto base=reinterpret_cast<std::uintptr_t>(exe);
@@ -936,9 +976,9 @@ namespace {
         std::ostringstream line;
         line<<"HKX live stage 197: OBSERVED candidate=ConvertTrackPoseToBonePose RVA=0x"
             <<std::hex<<range->BeginAddress<<" extent=0x"<<extent
-            <<"; output and scratch ABI unverified, no invocation";
+            <<" phase="<<phase<<"; output and scratch ABI unverified, no invocation";
         Log(line.str());
-        TraceOriginalLoaderEntries(false,address,extent);
+        TraceOriginalLoaderEntries(false,address,extent,phase);
     }
     void AuditClipLifecycle() {
         if(lifecycleCaptured.exchange(true))return;
@@ -5416,9 +5456,9 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { AuditBoneConverter("PostLoad"); SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) { InstallRegistrationProbe(); InstallOarOverflowObserver(); }
-            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
+            if (msg->type == SKSE::MessagingInterface::kDataLoaded) { AuditBoneConverter("DataLoaded"); SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
                 if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadiness.schedule(ProbeClock::now());
