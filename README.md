@@ -8,7 +8,7 @@
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
 | Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
-| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 CI pending |
+| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 compiled but packaging failed due to outdated identity marker; packaging fix pending CI |
 | Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
@@ -616,3 +616,6 @@ v0.10.92 registration identity ledger passed on CI; GCC 15 then rejected the inl
 
 ## v0.10.94 — Experimental coordinated registration branch (CI only)
 Owner approved source-level OAR and Animation Injector cooperation for prototypes. Branch experimental/coordinated-native-extension from verified v0.10.93; main remains unchanged. Introduce copied candidate record/copy C ABI, kind-separated project labels and producer identities. Add pinned source adapters for OAR rejected binding paths, Injector rejected binding paths and Injector rejected motion-data clips. They only preserve rejected-request metadata: upstream native return values and limits are unchanged, no selection or native binding changes. The tokens are process-local candidates, not usable native indices or per-project animation counts. No supported backend yet; no Pandora adapter yet. CI compiles portable contract and checks adapter application to pinned upstream sources, not full upstream DLL builds. 73 configured CTest targets; CI pending. See integrations/cooperative/README.md. No runtime test or capacity/progress increase.
+
+### v0.10.94 packaging correction (same version)
+Workflow run 49119658338 failed in Package because the version-specific DLL log marker changed from experimental activation observer to experimental coordinated registration, but the packaging check still expected the old string. Update the expected marker to the exact current DLL string and retain the separate activation-observer check, version manifest, and SHA256 metadata. No C++ changes, no limit change, no runtime test. Same version because the earlier package was not successfully produced. CI rerun pending.
