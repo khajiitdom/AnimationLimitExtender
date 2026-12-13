@@ -138,6 +138,10 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/FrameRateRegressionTests.cpp -o /tmp/ALEFrameRateRegressionTests
           /tmp/ALEFrameRateRegressionTests
+      - name: Run independent conversion evidence regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ConvertedPoseEvidenceTests.cpp -o /tmp/ALEConvertedPoseEvidenceTests
+          /tmp/ALEConvertedPoseEvidenceTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
