@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AnimationLimitExtender VERSION 0.10.80 LANGUAGES CXX)
+project(AnimationLimitExtender VERSION 0.10.81 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -331,3 +331,8 @@ add_executable(ALEGeneratorCaptureSessionTests tests/GeneratorCaptureSessionTest
 target_include_directories(ALEGeneratorCaptureSessionTests PRIVATE src)
 add_test(NAME ALEGeneratorCaptureSessionTests COMMAND ALEGeneratorCaptureSessionTests)
 set_tests_properties(ALEGeneratorCaptureSessionTests PROPERTIES LABELS "integration;regression")
+
+add_executable(ALEFrameRateRegressionTests tests/FrameRateRegressionTests.cpp)
+target_include_directories(ALEFrameRateRegressionTests PRIVATE src)
+add_test(NAME ALEFrameRateRegressionTests COMMAND ALEFrameRateRegressionTests)
+set_tests_properties(ALEFrameRateRegressionTests PROPERTIES LABELS "integration;regression")
