@@ -83,7 +83,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.84 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.85 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -316,7 +316,8 @@ namespace {
             Log(line.str());
         }
     }
-    void TraceOriginalLoaderEntries(bool clipProducer=false) {
+    void TraceOriginalLoaderEntries(bool clipProducer=false,
+        std::uintptr_t converter=0,std::size_t converterExtent=0) {
         // Recover original vtable pointers from the executable file instead
         // of bypassing Injector's live hooks. Read-only, no invocation.
         wchar_t path[32768]{};
@@ -348,6 +349,41 @@ namespace {
         };
         const auto exe=::GetModuleHandleW(nullptr);
         const auto base=reinterpret_cast<std::uintptr_t>(exe);
+        if(converter){
+            // Compare the bounded source-correlated candidate with the
+            // original executable. Matching bytes do not establish ABI
+            // semantics or safety of transitive calls.
+            const auto rva=converter>=base?converter-base:0;
+            const auto* sec=rva&&converterExtent&&converterExtent<=0x8000?
+                sectionFor(rva,converterExtent):nullptr;
+            bool copied=false,stable=false,match=false;
+            std::uint32_t digest=2166136261u;
+            if(sec&&(sec->Characteristics&IMAGE_SCN_MEM_EXECUTE)&&
+               rva<nt.OptionalHeader.SizeOfImage&&
+               converterExtent<=nt.OptionalHeader.SizeOfImage-rva&&
+               ExecutableInModule(converter,exe)&&
+               ExecutableInModule(converter+converterExtent-1,exe)){
+                std::vector<unsigned char> disk(converterExtent),first(converterExtent),second(converterExtent);
+                SIZE_T n=0,m=0;
+                copied=readAt(std::uint64_t(sec->PointerToRawData)+rva-sec->VirtualAddress,
+                    disk.data(),disk.size())&&
+                    ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(converter),
+                        first.data(),first.size(),&n)&&n==first.size()&&
+                    ::ReadProcessMemory(::GetCurrentProcess(),reinterpret_cast<const void*>(converter),
+                        second.data(),second.size(),&m)&&m==second.size();
+                stable=copied&&first==second;
+                match=stable&&disk==first;
+                if(stable)for(auto byte:first)digest=(digest^byte)*16777619u;
+            }
+            std::ostringstream line;
+            line<<"HKX live stage 198: "<<(match?"OBSERVED":"INCONCLUSIVE")
+                <<" converterRVA=0x"<<std::hex<<rva<<" extent=0x"<<converterExtent
+                <<" digest=0x"<<(stable?digest:0u)<<std::dec<<" copied="<<copied
+                <<" stable="<<stable<<" diskMatchesLive="<<match
+                <<"; identity only, converter not invoked";
+            Log(line.str());
+            return;
+        }
         const REL::Relocation<std::uintptr_t> loaderVT{RE::VTABLE_AnimationFileManagerSingleton[0]};
         const REL::Relocation<std::uintptr_t> clipVT{RE::VTABLE_hkbClipGenerator[0]};
         const auto table=clipProducer?clipVT.address():loaderVT.address();
@@ -877,9 +913,37 @@ namespace {
         // code prefix. Its fixed window is diagnostic, not a disassembly.
         SnapshotLoaderEntry(entry,"clip producer Generate candidate");
     }
+    // Source lead from OAR's ActiveAnimationPreview and Offsets.h:
+    // independent raw tracks can be converted to bone-indexed output
+    // without replacing the Generate chain. The source's scratch/coverage
+    // argument and the exact engine output semantics are still unresolved.
+    // Only inspect the candidate on the already supported runtime.
+    void AuditBoneConverter(){
+        if(!nativeEnabled)return;
+        const auto exe=::GetModuleHandleW(nullptr);
+        const auto base=reinterpret_cast<std::uintptr_t>(exe);
+        const REL::Relocation<std::uintptr_t> converter{REL::ID(60005)};
+        const auto address=converter.address();
+        DWORD64 image=0;
+        const auto range=ExecutableInModule(address,exe)?
+            ::RtlLookupFunctionEntry(static_cast<DWORD64>(address),&image,nullptr):nullptr;
+        if(!range||image!=base||range->EndAddress<=range->BeginAddress||
+           address!=base+range->BeginAddress||range->EndAddress-range->BeginAddress>0x8000u){
+            Log("HKX live stage 197: INCONCLUSIVE source-correlated bone converter range unavailable; no invocation");
+            return;
+        }
+        const auto extent=range->EndAddress-range->BeginAddress;
+        std::ostringstream line;
+        line<<"HKX live stage 197: OBSERVED candidate=ConvertTrackPoseToBonePose RVA=0x"
+            <<std::hex<<range->BeginAddress<<" extent=0x"<<extent
+            <<"; output and scratch ABI unverified, no invocation";
+        Log(line.str());
+        TraceOriginalLoaderEntries(false,address,extent);
+    }
     void AuditClipLifecycle() {
         if(lifecycleCaptured.exchange(true))return;
         AuditClipProducer();
+        AuditBoneConverter();
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_hkbClipGenerator[0]};
         unsigned valid=0;
         for(unsigned slot:std::array<unsigned,4>{0,4,5,7}){
