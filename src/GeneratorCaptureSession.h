@@ -70,6 +70,10 @@ public:
         }
         return capture_.compare(ticket.capture);
     }
+    std::optional<PlaybackFrame> previewCompared(const Ticket& ticket,double time)const{
+        if(!active_||ticket!=*active_||rejected_)return {};
+        return capture_.previewCompared(ticket.capture,time);
+    }
     bool detach(const Ticket& ticket){
         if(!active_||ticket!=*active_)return false;
         clear();return true;

@@ -23,6 +23,8 @@ struct ClipCaptureReport {
     ClipOutputOrigin origin=ClipOutputOrigin::SyntheticIsolated;
     ReferenceCoverage coverage=ReferenceCoverage::FullClip;
     double firstTime=0,lastTime=0;
+    // Diagnostic candidate, not an authorized native mapping.
+    std::vector<std::uint16_t> candidate;
 };
 // Capture uses independent producer values, never a pose assembled from
 // the candidate track map by ALE. For omitted maps, split fit/holdout
@@ -164,6 +166,7 @@ public:
                 mode_==ClipCaptureMode::Observed?subset({1,3,5}):subset({0,1,3,5,6}),
                 .01,.1,.001,true,out.coverage);
             out.mappedStatus=result.status;out.errors=result.errors;
+            if(result.status==MappedPlaybackStatus::Passed)out.candidate=std::move(result.candidate);
             out.status=result.status==MappedPlaybackStatus::Passed?S::OmittedCompared:
                 result.status==MappedPlaybackStatus::NoUniqueMapping?S::Ambiguous:
                 result.status==MappedPlaybackStatus::HoldoutMismatch?S::Mismatch:S::Rejected;
@@ -194,7 +197,29 @@ public:
             ++out.errors.frames;
         }
         out.status=out.errors.within(.01,.1,.001,0)?S::ExplicitCompared:S::Mismatch;
+        if(out.status==S::ExplicitCompared)out.candidate=binding.transformMap;
         return out;
+    }
+    // Stateless private pose preview, computed from the capture's own
+    // asset lease and copied rig. Recompute evidence; never accept a
+    // caller-supplied map/report, extrapolate past observed coverage, or
+    // dispatch events/root motion. No native consumer or publication.
+    std::optional<PlaybackFrame> previewCompared(const Ticket& ticket,double time)const{
+        const auto report=compare(ticket);
+        if((report.status!=ClipCaptureStatus::ExplicitCompared&&
+            report.status!=ClipCaptureStatus::OmittedCompared)||
+           !std::isfinite(time)||time<report.firstTime||time>report.lastTime||
+           report.candidate.size()!=asset_->binding.transforms)return {};
+        auto binding=asset_->binding;binding.transformMap=report.candidate;
+        auto pose=SampleBoundSplinePose(asset_->clip,binding,time,target_.reference,
+            target_.referenceFloats,target_.name,false);
+        if(!pose)return {};
+        SplinePlaybackStep step;step.time=time;step.pose=std::move(*pose);
+        auto frame=MakePlaybackFrame(step,binding,target_);
+        if(!frame)return {};
+        // Bone-only evidence: unverified float slots do not escape preview.
+        frame->floats.clear();
+        return frame;
     }
 };
 }

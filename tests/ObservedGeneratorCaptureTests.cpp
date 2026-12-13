@@ -39,8 +39,17 @@ int main(){
     auto r=capture.compare(*t);
     if(r.status!=S::OmittedCompared||r.samples!=7||r.coverage!=ReferenceCoverage::ObservedWindow||
        r.firstTime!=times[0]||r.lastTime!=times[6]||capture.awaitingObserved(*t))return fail(2);
+    if(r.candidate!=std::vector<std::uint16_t>{115,7})return fail(14);
+    auto preview=capture.previewCompared(*t,.5);
+    if(!preview||preview->bones.size()!=2||preview->bones[0].index!=115||
+       preview->bones[1].index!=7||preview->bones[0].translation[0]!=1001||
+       preview->bones[1].translation[0]!=2002||!preview->floats.empty()||
+       !preview->projectedEvents.empty()||preview->rawMotionDelta||
+       capture.previewCompared(*t,0)||capture.previewCompared(*t,1))return fail(15);
     auto old=*t;capture.invalidate();t=begin();
-    if(!t||append(old,times[0],1)||!fill(*t,true)||capture.compare(*t).status!=S::Mismatch)return fail(3);
+    if(!t||capture.previewCompared(old,.5)||capture.previewCompared(*t,.5))return fail(16);
+    if(!t||append(old,times[0],1)||!fill(*t,true)||capture.compare(*t).status!=S::Mismatch||
+       !capture.compare(*t).candidate.empty()||capture.previewCompared(*t,.5))return fail(3);
     capture.invalidate();t=begin();
     if(!t||!append(*t,times[0],1)||append(*t,times[1],1)||capture.compare(*t).status!=S::Rejected)return fail(4);
     capture.invalidate();t=begin();
@@ -58,6 +67,7 @@ int main(){
     for(unsigned i=0;i<7;++i)if(!append(*t,float(i)*.01f,i+1))return fail(11);
     if(capture.compare(*t).status!=S::Incomplete)return fail(12);
     capture.invalidate();asset->binding.transformMap={115,7};t=begin();
-    if(!t||!fill(*t)||capture.compare(*t).status!=S::ExplicitCompared)return fail(13);
+    if(!t||!fill(*t)||capture.compare(*t).status!=S::ExplicitCompared||
+       !capture.previewCompared(*t,.5))return fail(13);
     std::cout<<"PASS actual observed timestamps, disjoint fit/holdout, evaluation/lifetime rejection; synthetic only\n";
 }

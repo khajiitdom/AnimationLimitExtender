@@ -37,8 +37,12 @@ int main(){
     auto report=session.compare(*t);
     if(accepted!=7||skipped<20||report.status!=S::OmittedCompared||
        report.lastTime-report.firstTime<.54)return fail(3);
+    auto preview=session.previewCompared(*t,.5);
+    if(!preview||preview->bones.size()!=2||preview->bones[0].index!=115||
+       preview->bones[0].translation[0]!=1001||session.previewCompared(*t,1))return fail(11);
     auto old=*t;
     if(session.invalidateGraph(42,4)||session.invalidateGraph(99,3)||!session.invalidateGraph(42,3))return fail(4);
+    if(session.previewCompared(old,.5))return fail(12);
     ++key.graphGeneration;t=begin();
     if(!t||feed(old,0,1)!=F::Stale||session.detach(old)||feed(*t,0,1)!=F::Accepted)return fail(5);
     if(feed(*t,.01f,2,true,false)!=F::Skipped)return fail(6);

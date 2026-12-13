@@ -13,6 +13,8 @@ struct MappedPlaybackReport {
     MappedPlaybackStatus status=MappedPlaybackStatus::InvalidInput;
     std::size_t samples=0,bones=0,floatSlots=0;
     PoseComparison errors;
+    // Research candidate only, populated after successful holdout comparison.
+    std::vector<std::uint16_t> candidate;
 };
 inline MappedPlaybackReport VerifyMappedPlayback(
     const PreparedSplinePlayback& asset,const SkeletonData& target,
@@ -92,6 +94,7 @@ inline MappedPlaybackReport VerifyMappedPlayback(
     }
     out.status=out.errors.within(translationTolerance,rotationTolerance,scaleTolerance,0)?
         MappedPlaybackStatus::Passed:MappedPlaybackStatus::HoldoutMismatch;
+    if(out.status==MappedPlaybackStatus::Passed)out.candidate=assignment.candidate;
     return out;
 }
 }
