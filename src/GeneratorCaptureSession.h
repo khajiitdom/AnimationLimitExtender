@@ -16,7 +16,7 @@ private:
     IsolatedClipCapture capture_;
     std::optional<Ticket> active_;
     ClipOutputOrigin origin_=ClipOutputOrigin::SyntheticIsolated;
-    double duration_=0,lastSeenTime_=0,lastAcceptedTime_=0;
+    double duration_=0,firstAcceptedTime_=0,lastSeenTime_=0,lastAcceptedTime_=0;
     std::size_t bones_=0,accepted_=0;
     std::uint64_t lastEvaluation_=0;
     bool rejected_=false;
@@ -29,7 +29,7 @@ public:
         if(!ticket)return {};
         active_=Ticket{actor,*ticket};origin_=origin;duration_=asset->clip.duration;
         bones_=target.reference.size();accepted_=0;lastEvaluation_=0;
-        lastSeenTime_=lastAcceptedTime_=0;rejected_=false;
+        firstAcceptedTime_=lastSeenTime_=lastAcceptedTime_=0;rejected_=false;
         return active_;
     }
     // Skip closely spaced evaluations BEFORE copying/decoding the pose.
@@ -51,11 +51,16 @@ public:
            e.timeBefore>duration_||double(static_cast<float>(e.timeBefore))!=e.timeBefore||
            (lastEvaluation_&&e.timeBefore<lastSeenTime_))return reject();
         lastEvaluation_=e.evaluationBefore;lastSeenTime_=e.timeBefore;
-        // Seven samples separated by at least 9% duration cover at least
-        // 54% of the clip. Reject loops/rewinds instead of mixing cycles.
-        // No manufactured samples or endpoint timestamps.
-        if(accepted_&&e.timeBefore-lastAcceptedTime_<duration_*.09)return CaptureFeed::Skipped;
+        // Anchor each target to the first accepted sample rather than
+        // adding the previous frame's overshoot to every later target.
+        // Require distinct actual sample times, and a final span of at
+        // least 54% duration. Interior gaps need not all be >= 9%.
+        // Reject loops/rewinds above; never manufacture timestamps.
+        if(accepted_&&(e.timeBefore<=lastAcceptedTime_||
+           e.timeBefore-firstAcceptedTime_<duration_*.09*static_cast<double>(accepted_)))
+            return CaptureFeed::Skipped;
         if(!AppendGeneratorPose(capture_,ticket.capture,origin,e,bones_,first,second))return reject();
+        if(!accepted_)firstAcceptedTime_=e.timeBefore;
         lastAcceptedTime_=e.timeBefore;++accepted_;
         return accepted_==7?CaptureFeed::Complete:CaptureFeed::Accepted;
     }

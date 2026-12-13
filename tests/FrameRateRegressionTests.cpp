@@ -39,6 +39,7 @@ bool CaptureScenario(const Scenario& s,const SkeletonData& target){
     double clock=0;
     std::uint64_t seq=0;
     bool complete=false;
+    std::vector<double> acceptedTimes;
     for(std::size_t i=0;i<20000&&clock<=s.duration;++i){
         const auto time=static_cast<float>(clock);
         std::vector<GraphPoseLanes> lanes(116);
@@ -52,15 +53,29 @@ bool CaptureScenario(const Scenario& s,const SkeletonData& target){
         GeneratorCaptureEvidence e{key,key,time,time,true,true,true,true,seq,seq};
         auto result=session.feed(*ticket,O::SyntheticIsolated,e,bytes,bytes);
         if(result==F::Rejected||result==F::Stale)return false;
+        if(result==F::Accepted||result==F::Complete)acceptedTimes.push_back(time);
         if(result==F::Complete){complete=true;break;}
         clock+=s.deltas[i%s.deltas.size()]*s.speed;
     }
     auto report=session.compare(*ticket);
-    if(complete!=s.complete)return false;
+    if(complete!=s.complete){
+        std::cerr<<"capture completion mismatch: expected="<<s.complete<<" actual="<<complete
+                 <<" samples="<<report.samples<<" times:";
+        for(double time:acceptedTimes)std::cerr<<" "<<time;
+        std::cerr<<"\n";return false;
+    }
     if(complete){
         if(report.status!=S::OmittedCompared||report.samples!=7||
            report.coverage!=ReferenceCoverage::ObservedWindow||
-           report.lastTime-report.firstTime<double(s.duration)*.5)return false;
+           report.lastTime-report.firstTime<double(s.duration)*.09*6)return false;
+        if(acceptedTimes.size()!=7)return false;
+        for(std::size_t i=1;i<acceptedTimes.size();++i)
+            if(acceptedTimes[i]<=acceptedTimes[i-1]||
+               acceptedTimes[i]-acceptedTimes.front()<double(s.duration)*.09*static_cast<double>(i))
+                return false;
+        // The actual failing frame-drop sequence must produce all seven
+        // without accumulating overshoot from prior admission times.
+        if(s.name=="occasional frame drops"&&report.lastTime>.55)return false;
     }else if(report.status!=S::Incomplete||report.samples>=7)return false;
     std::cout<<s.name<<": "<<(complete?"compared":"incomplete as expected")
              <<" samples="<<report.samples<<"\n";
@@ -114,8 +129,12 @@ int main(){
     for(std::size_t i=0;i<cases.size();++i){
         const auto& s=cases[i];
         std::cout<<"case "<<i+1<<" ";
-        if(!CaptureScenario(s,target)||!PlaybackScenario(s,target,false)||!PlaybackScenario(s,target,true)){
-            std::cerr<<"frame rate regression failed case "<<i+1<<" "<<s.name<<"\n";return 1;
+        if(!CaptureScenario(s,target)){
+            std::cerr<<"capture regression failed case "<<i+1<<" "<<s.name<<"\n";return 1;
+        }
+        for(bool loop:{false,true})if(!PlaybackScenario(s,target,loop)){
+            std::cerr<<"playback regression failed case "<<i+1<<" "<<s.name
+                     <<" looping="<<loop<<"\n";return 1;
         }
     }
     std::cout<<"PASS "<<cases.size()<<" capture scenarios and "<<cases.size()*2
