@@ -1,5 +1,7 @@
 # Native integration decision record — after v0.10.90
 
+> Historical record. The private-pose-first experiment below is not the current project direction. See the [README handoff](../README.md) and [combined capacity scope](combined-capacity-scope.md) for the chosen native-extension direction and +200K to +1M target. The evidence and limitations below remain relevant.
+
 ## Decision
 Retain v0.10.90 as the verified portable research baseline (tester-reported successful CI). Do not bump the plugin version for documentation alone. No native extended playback claim, new callback, invocation of an undocumented function, or modification of OAR / Animation Injector / HipGuard is authorized by the portable test results.
 

@@ -1,4 +1,146 @@
-# Animation Limit Extender
+# Animation Limit Extender (ALE)
+
+> **START HERE — current project handoff, 2026-12-13.** This section is authoritative for the current product direction. The long version history below is historical research, not evidence of shipped features. Read this section first when resuming in a new chat. Update it after meaningful implementation or validation changes.
+
+**Status: experimental SKSE research plugin; not a functioning animation-limit extender yet.**
+
+| Item | Current state |
+| --- | --- |
+| Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
+| Current code version | v0.10.92, implementation commit [de6c386](https://github.com/khajiitdom/AnimationLimitExtender/commit/de6c386e9483d9f374c3ecdddfad1d6caf45603b) |
+| Last explicitly reported successful baseline | v0.10.90 / rollback baseline; v0.10.92 CI result not yet confirmed at this handoff |
+| Configured tests | 72 CTest targets in v0.10.92; target count is not a verified pass count |
+| Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
+| Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
+| Product target | +200,000 initially, eventually +1,000,000 playable animation identities, including Pandora-generated, original OAR 64K and Animation Injector in the same installation |
+| Preferred architecture | Effective native 32-bit extension via internal sidecar, retaining Skyrim/Havok playback; no dynamic slot recycling as the primary solution |
+| Verified additional playable capacity | **0** |
+| Release readiness | Roughly 25% engineering estimate (not measured, not a guarantee; old 83% estimate withdrawn) |
+
+## 1. Product requirements — do not change these implicitly
+
+- ALE must expand actual available animation capacity, not simply count HKX files or create an offline registry.
+- Preserve original Open Animation Replacer (OAR) with its 64K option and normal condition, priority, variant, interrupt and synchronized-animation behavior. Do not require the user to replace original OAR with an experimental companion or fork.
+- Preserve Animation Injector's ordinary and paired actions, behavior/animation-data registration, event dispatch and playback. Preserve Pandora-generated behavior and animation identities, including movement and BFCO attacks.
+- Validate OStim, BFCO, HipGuard, ordinary idle/walk/run/jump, blending, transitions, root motion, paired/synchronized animations and save/load or graph teardown. Do not claim compatibility based on DLL coexistence alone.
+- User should not manually convert HKX files, add ALE-specific animation configs, edit OAR or Injector, or select assets by ALE IDs during normal gameplay.
+- Target is additional logical playable identities beyond existing supported registrations. Do not add OAR, Injector and Pandora displayed counts blindly: they can share a project/binding namespace. Report per-project counts, distinct identities, aliases, and actual successfully selected playback separately.
+- Goal is no extra slot-recycling dependency; reasonable memory and loading performance, including low/variable frame rates such as 15–30 FPS. Performance requires actual measurement.
+- Do not assume the target is feasible with unchanged upstream DLLs. If the source reveals an unavoidable incompatible contract, document it and ask the owner before changing that product constraint.
+
+## 2. Architecture and namespace
+
+Conceptual path (not yet implemented end to end):
+
+    Pandora-generated identity / OAR selection / Injector registration
+                          |
+            project-scoped 32-bit identity and binding association
+                          |
+          native binding, animation data and lifecycle integration
+                          |
+              original Skyrim / Havok playback and events
+
+The 16-bit field and shared binding/animation-data constraints are real. A sidecar is an internal identity mechanism; it does not widen every native consumer automatically. It must preserve the exact identity through registration, selection, activation, update, deactivation, cloning, graph teardown and native loading, including distinct normal/paired cases. A synthetic pointer comparison or an aliased legacy index is not an extended binding.
+
+| Namespace | Inclusive IDs | Count |
+| --- | --- | ---: |
+| Native reference namespace used by current research | 0–65,533 | 65,534 |
+| Reserved | 65,534–65,535 | 2 |
+| Additional target | 65,536–1,065,535 | 1,000,000 |
+
+Exclusive end is 1,065,536; total representable usable identities in this model are 1,065,534 per namespace. Actual engine limits vary with path/project and synchronized bookkeeping; this is ALE's research convention, not a demonstrated engine capacity. At +200,000 the additional range ends at 265,535.
+
+Do not confuse:
+- `AdditionalIds.h`, `ExtendedIndex.h`, `ClipSidecar.h`: logical namespace and scoped diagnostic association; v0.10.92 aligns boundaries. No live owning native binding table.
+- `IndependentRegistry.h`: portable payload ownership; not native registration.
+- `RegistrationIdentityLedger.h`: ordered before/after names of one successful target registration callback; no producer attribution. No renumbering. Only DefaultFemale / Actors\\Character currently.
+- `BindingPool.h`, `SlotResolver.h`, `ReleaseEvidence.h`: former slot-virtualization experiments; fake backend, no actual owning Havok adapter. Alternative only, not chosen main architecture.
+- `src/plugin.cpp`: native diagnostics and guarded observers, plus existing lookup experiment whose live path remains fallback-only. Do not treat an installed observer or private lookup test as native extended playback.
+- Portable HKX decoders, mapping and private playback classes: useful historical research; not the main project objective and not an engine substitute. Stop adding pose-only milestones unless a concrete native dependency requires them.
+- `integrations/oar/apply.py`: optional historical source bridge for an experimental OAR build. Not invoked by original OAR, not a complete native selection path, excludes unsupported variant/synchronized cases. Not a requirement for ordinary users.
+
+## 3. Verified evidence and limitations
+
+Last reviewed runtime baseline: v0.10.88, Skyrim 1.6.1170 (2026-12-13). The v0.10.90 portable baseline later built successfully per tester. Relevant historical logs include AnimationLimitExtender.runtime(20261213-125623).log and AnimationLimitExtender.runtime(20261213-120541).log. Logs are not bundled with the repository; obtain the original uploaded file before relying on a precise line or claiming a new runtime result.
+
+- DefaultFemale inventory: around 64,867 native entries (64,628 unique normalized paths), 12,668 unmatched loose OAR/DAR paths, 77,535 combined entries on a recorded run. Unmatched loose paths are NOT proven rejected replacements or playable additional assets. Excludes BSA and other producers/projects. Numbers vary with mod list.
+- Against the research ceiling of 65,534 there are 667 theoretical remaining indices. This is not physical allocated space, free slots, or permission to overwrite existing bindings.
+- Existing native lookup detour was observed executing on the supported runtime, but its live descriptor remains inactive/fallback-only. No independent extended binding selection proven.
+- Queue/Load/Unload experiments acquired already-existing native identities, including resident and reload cases. Log explicitly says "same existing native slot; no new binding". A release observation is not proof all references have drained.
+- Raw native-versus-portable sampling and private mapping succeeded for supported cases. A 242-track vs 116-bone case remained mapping-rejected. These are not failures of native playback because ALE has not implemented native extended playback.
+- Converter candidate audit: stable 112-byte live range across PostLoad/DataLoaded/LiveProbe, all bytes differ from disk; selected header metadata matched. Cause and ABI unknown. Do not blame a particular plugin or invoke based on this evidence.
+- HipGuard and Animation Injector chain observations show some coexistence evidence, not functional compatibility for extended playback. Early OStim issue (missing scene UI/abrupt end) is deferred but must be retested before release.
+- v0.10.91 private numeric pose API was canceled and reverted in [5592bff](https://github.com/khajiitdom/AnimationLimitExtender/commit/5592bff9c127b648cd7925e7c9b9f00c4f0835ca). Do not restore that direction implicitly.
+- v0.10.92 aligns the logical range and adds a read-only registration identity ledger. It does not enable native extended lookup, register a new native binding or increase playable capacity.
+
+## 4. Upstream source map (reviewed revisions)
+
+Use the exact source paths and commits rather than inventing API contracts. Recheck current versions before adapting any implementation.
+
+| Upstream | Key source and finding |
+| --- | --- |
+| OAR | [Hooks.cpp](https://github.com/ersh1/OpenAnimationReplacer/blob/f4e7688b065175aff70aa523073857911e15aca3/src/Hooks.cpp): replacements are registered before native LoadClips; native binding and synchronized capacity matter. [ActiveClip.h](https://github.com/ersh1/OpenAnimationReplacer/blob/f4e7688b065175aff70aa523073857911e15aca3/src/ActiveClip.h): 16-bit identity fields. |
+| OAR public API | [Animations API](https://github.com/ersh1/OpenAnimationReplacer/blob/f4e7688b065175aff70aa523073857911e15aca3/src/API/OpenAnimationReplacerAPI-Animations.h): replacement metadata and condition-state operations, not an extended binding consumer. |
+| OAR preview | [FakeClipGenerator.cpp](https://github.com/ersh1/OpenAnimationReplacer/blob/f4e7688b065175aff70aa523073857911e15aca3/src/FakeClipGenerator.cpp), [ActiveAnimationPreview.cpp](https://github.com/ersh1/OpenAnimationReplacer/blob/f4e7688b065175aff70aa523073857911e15aca3/src/ActiveAnimationPreview.cpp): preview still depends on native bindings, and skips root-motion/trigger/echo handling in the fake control. Not a complete native extension. |
+| Animation Injector | [NodeFactory.cpp](https://github.com/skypia0147-dev/Animation-Injector/blob/83795a889f863c112b69912371a7aed99cf950f1/src/core/NodeFactory.cpp), [ClipHooks.cpp](https://github.com/skypia0147-dev/Animation-Injector/blob/83795a889f863c112b69912371a7aed99cf950f1/src/core/ClipHooks.cpp): native name limits and preservation of OAR selection. |
+| Animation Injector data | [AnimDataRegistry.cpp](https://github.com/skypia0147-dev/Animation-Injector/blob/83795a889f863c112b69912371a7aed99cf950f1/src/core/AnimDataRegistry.cpp): separate 65,535 bound-data limit. Graph node-ID extension is not equivalent to animation binding extension. [AnimationPreloader.cpp](https://github.com/skypia0147-dev/Animation-Injector/blob/83795a889f863c112b69912371a7aed99cf950f1/src/core/AnimationPreloader.cpp): async loading/residency and release. |
+| Pandora | [PackFileCharacter.cs](https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/blob/1f26bbc2eb3ab5222916495af164b756bb0e5775/Pandora.Skyrim/Hkx/Packfile/PackFileCharacter.cs): generated animation names. Full generated behavior and animation-data identity pipeline remains to be established. |
+| CommonLibSSE-NG | [Repository](https://github.com/CharmedBaryon/CommonLibSSE-NG); ALE CMake pins v3.7.0. Native hkbClipGenerator animationBindingIndex is uint16_t; consult pinned headers and distinguish declarations from verified engine ABI. |
+| HipGuard | [Repository](https://github.com/drpavlov95/HipGuard). Installed binary can differ from public source; earlier runtime examined 0.7.12 wrapper. |
+
+## 5. Current blocker and next meaningful work
+
+**The critical path is native producer-to-binding identity preservation and actual native playback.** No supported owning native extended binding backend has been established yet. A private pose API, synthetic registry test, larger count constant, extra diagnostic hook, or another read-only byte audit does not resolve this.
+
+Next technical work should establish which existing supported registration/loading interfaces can preserve an additional identity without truncation, alongside the complete producer and consumer contract. Compare the actual source and existing ALE evidence. Prefer implementation of a justified interface over repeating investigations already completed. Do not fabricate native ABI/lifetime assumptions, bypass validation, or silently substitute a slot-recycling architecture. If a necessary contract cannot be established from available source and evidence, state the exact blocker instead of inventing progress.
+
+Acceptance order:
+
+1. Preserve original native registrations and distinct project-scoped producer identities, including duplicates/aliases. Distinguish Pandora-generated, OAR and Injector paths where evidence supports attribution.
+2. Establish actual registration and native loading of a distinct additional asset through a verified interface; existing-slot reload does not qualify. Preserve original behavior and ownership.
+3. Demonstrate native playback of the specific additional logical ID 65,536, not an alias of a pre-existing animation; validate identity, lifetime, pose, events, transitions and root motion.
+4. Prove all three producers work together with original OAR and Injector and Pandora-generated output; test normal and synchronized/paired cases and BFCO/OStim/HipGuard separately.
+5. Scale actual selectable capacity through +100,000, +200,000, then +1,000,000, with bounded memory, latency and frame-rate measurements. Synthetic registry stress is useful infrastructure but cannot certify playback of that many assets.
+6. Release only after relevant regression, runtime, stability and compatibility evidence. Version numbers are not percentage complete.
+
+### Progress rubric (2026-12-13, subjective estimates only)
+
+| Area | Approximate completion | Reason |
+| --- | ---: | --- |
+| Architecture and limit research | 85% | Many relevant paths identified; coverage not complete |
+| Logical registry and sidecar | 80% | Portable foundation; owning native lifecycle incomplete |
+| Native registration and binding | 15% | Observation, no extended owning backend |
+| Native extended playback | 0% | No verified distinct overflow playback |
+| Producer compatibility | 10% | Source audits and coexistence observations, no extended functional proof |
+| Capacity/stability validation | 0% | No verified capacity increase |
+
+Overall estimate ~25% (heavier weight on the critical native work; not a mathematical average or an objective project schedule). Do not reuse the prior ~83% estimate. Update estimates only when an acceptance gate or substantive dependency is satisfied; report verified capacity separately.
+
+## 6. Build, packaging and tester preferences
+
+- Main branch; inspect latest commit and CI status first. Tester saying "build berhasil" means the specified/latest build succeeded and is normally approval to continue, not permission to claim runtime success. Do not repeatedly ask to continue when the next justified task is clear.
+- Use the existing unified GitHub Actions workflow `.github/workflows/build.yml`: Ubuntu portable tests and Windows build/CTest/package in one workflow. Use the existing CMake setup; Windows CTest command: `ctest --test-dir build -C Release --output-on-failure`. Report configured versus passed tests accurately.
+- Keep stable MO2-ready artifact name **Animation Limit Extender**, with versioned meta.ini so new builds replace the mod instead of requiring a new MO2 entry.
+- Keep test INI defaults in packaging for the requested test phase; user should not repeatedly edit toggles manually. Current packaging defaults are EnableActivationObserver=1, EnableLoaderObserver=0, EnableRegistrationProbe=1, EnableNativeQueueProbe=1. These are research settings, not release configuration.
+- Group related changes into larger sensible batches, avoid one tiny version per observation, prefer CI-only for portable changes. Ask for an in-game test only when it addresses a new concrete native question; load save and exit when sufficient, give explicit minimal steps if interaction is essential. Do not require duplicate runtime tests for unchanged paths.
+- Keep OAR original installed for normal gameplay; do not silently switch to a companion build. Maintain compatibility with original Injector and Pandora output.
+- Runtime log: Data/SKSE/Plugins/AnimationLimitExtender.runtime.log (may be in MO2 Overwrite or mod folder). Primary log: SKSE log directory/AnimationLimitExtender.log. User normally uploads runtime log for review; inspect exact file rather than requesting already supplied evidence.
+- v0.10.92 is CI-only. No new runtime test requested as of this handoff. Do not automatically request a test just because documentation changes trigger CI.
+- When making code changes: update version consistently, keep history, use a normal fast-forward commit on main when authorized, and report exact SHA, functional effect, tests actually run, and limitations. Documentation-only changes do not need a version bump.
+
+## 7. Resume in a new chat
+
+Read this README's current handoff first, then the latest commit and relevant source files. The user can simply say:
+
+> Continue khajiitdom/AnimationLimitExtender from the latest main commit. Read README first. Keep native extension as the main architecture and preserve original OAR 64K + Animation Injector + Pandora-generated playback, targeting +200K to +1M. Continue from the last validated stage, do not repeat old private pose work or inflate progress.
+
+Additional decision records: [combined capacity scope](docs/combined-capacity-scope.md) and [historical v0.10.90 native integration gate](docs/native-integration-gate.md). The latter records the older independent pose direction and is retained for evidence, not the current architecture.
+
+---
+
+# Historical development log
+
+The following sections are chronological records of prior research and versions. Older targets, settings, milestones and recommendations may be superseded by the current handoff above. Read a historical PASS as scoped to the experiment described, not a product compatibility or capacity claim.
 
 v0.1.2: experimental diagnostics only. Research target: 200,000 animations per Havok project, including Pandora-generated behavior. This number is NOT an active limit. No native patches or trampoline allocations. Dual flushed logs: SKSE log directory/AnimationLimitExtender.log and Data/SKSE/Plugins/AnimationLimitExtender.runtime.log (MO2 Overwrite or existing mod directory). Loose HKX inventory is not actual bindings; includes non-animation HKX and excludes BSA. Skyrim 1.6.1170 primary test runtime; other 1.6.x and 1.7.x untested. Next: inspect native binding sets, serialized indices, graph lifetimes, and OAR/Pandora interactions before implementing remapping.
 
