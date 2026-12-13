@@ -112,4 +112,42 @@ inline ConversionEvidenceReport CompareConvertedPose(
     if(!out.errors.within(.01,.1,.001,0)){out.status=S::Mismatch;return out;}
     out.candidate=std::move(mapping);out.status=S::Compared;return out;
 }
+// Immutable private preview: the validated candidate belongs to this
+// exact copied clip and rig, not to a caller-provided report or mutable map.
+// Research values only, never a native producer or publication permit.
+class ComparedConversionPreview {
+    ClipCaptureKey key_;
+    PreparedSplinePlayback asset_;
+    SkeletonData target_;
+    ComparedConversionPreview(ClipCaptureKey key,PreparedSplinePlayback asset,SkeletonData target):
+        key_(key),asset_(std::move(asset)),target_(std::move(target)){}
+public:
+    static std::optional<ComparedConversionPreview> create(
+        const PreparedSplinePlayback& asset,const SkeletonData& target,ClipCaptureKey key,
+        std::span<const ConvertedPoseSample> samples,bool independentlyEvaluated,
+        bool coverageSemanticsConfirmed,bool originalBindingUsed,bool stableOwnership){
+        // Validate owned values, so later changes to caller metadata
+        // cannot alter the preview. Caller serializes access during copy.
+        PreparedSplinePlayback owned=asset;
+        SkeletonData rig=target;
+        auto evidence=CompareConvertedPose(owned,rig,key,samples,independentlyEvaluated,
+            coverageSemanticsConfirmed,originalBindingUsed,stableOwnership);
+        if(evidence.status!=ConversionEvidenceStatus::Compared)return {};
+        owned.binding.transformMap=std::move(evidence.candidate);
+        return ComparedConversionPreview(key,std::move(owned),std::move(rig));
+    }
+    std::optional<PlaybackFrame> sample(ClipCaptureKey current,double time)const{
+        if(current!=key_||!std::isfinite(time)||time<0||time>asset_.clip.duration)return {};
+        auto pose=SampleBoundSplinePose(asset_.clip,asset_.binding,time,target_.reference,
+            target_.referenceFloats,target_.name,false);
+        if(!pose)return {};
+        SplinePlaybackStep step;step.time=time;step.pose=std::move(*pose);
+        auto frame=MakePlaybackFrame(step,asset_.binding,target_);
+        if(!frame)return {};
+        // Evidence covers bones only; do not release events, raw motion
+        // or floats as if they were independently compared.
+        frame->floats.clear();
+        return frame;
+    }
+};
 }
