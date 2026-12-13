@@ -8,7 +8,7 @@
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
 | Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
-| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 compiled but packaging failed due to outdated identity marker; packaging fix pending CI |
+| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 CI run 49121871288 succeeded after packaging fix; full cooperative upstream build jobs pending |
 | Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
@@ -619,3 +619,6 @@ Owner approved source-level OAR and Animation Injector cooperation for prototype
 
 ### v0.10.94 packaging correction (same version)
 Workflow run 49119658338 failed in Package because the version-specific DLL log marker changed from experimental activation observer to experimental coordinated registration, but the packaging check still expected the old string. Update the expected marker to the exact current DLL string and retain the separate activation-observer check, version manifest, and SHA256 metadata. No C++ changes, no limit change, no runtime test. Same version because the earlier package was not successfully produced. CI rerun pending.
+
+### v0.10.94 — build both cooperative upstream DLLs (same ALE version)
+CI run 49121871288 succeeded after the packaging correction. Extend the same workflow with two separate Windows matrix jobs using pinned upstream repositories and their own CMake configuration (OAR github-actions preset, recursive submodules; Injector static triplet and pinned CommonLib fetch). Build actual adapter-bearing DLL targets, require the ALE_RecordCandidateV1 marker, and upload each with source revisions and SHA256 as separate EXPERIMENTAL artifacts. Main and ALE C++ unchanged; these are not complete MO2 mods or runtime evidence. The upstream builds have not yet been run successfully; CI pending. No runtime test or increase in actual capacity. Native binding integration remains blocked.

@@ -230,3 +230,73 @@ jobs:
           name: Animation Limit Extender
           path: package/
           if-no-files-found: error
+
+  cooperative-upstream:
+    name: Cooperative source build (${{ matrix.producer }})
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - producer: oar
+            repository: ersh1/OpenAnimationReplacer
+            revision: f4e7688b065175aff70aa523073857911e15aca3
+            target: OpenAnimationReplacer
+          - producer: injector
+            repository: skypia0147-dev/Animation-Injector
+            revision: 83795a889f863c112b69912371a7aed99cf950f1
+            target: AnimationInjector
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.revision }}
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Apply reviewed source adapter
+        shell: pwsh
+        run: |
+          python integrations/cooperative/apply.py "${{ matrix.producer }}" upstream
+          if ($LASTEXITCODE -ne 0) { throw 'Source adapter failed' }
+          git -C upstream diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Source diff validation failed' }
+      - name: Configure OAR using upstream preset
+        if: matrix.producer == 'oar'
+        shell: pwsh
+        working-directory: upstream
+        run: |
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          cmake --preset github-actions
+          if ($LASTEXITCODE -ne 0) { throw 'OAR configure failed' }
+      - name: Configure Injector using upstream CMake
+        if: matrix.producer == 'injector'
+        shell: pwsh
+        run: |
+          cmake -S upstream -B upstream/build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          if ($LASTEXITCODE -ne 0) { throw 'Injector configure failed' }
+      - name: Build cooperative DLL
+        shell: pwsh
+        run: |
+          cmake --build upstream/build --config Release --target "${{ matrix.target }}" --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream build failed' }
+      - name: Collect experimental DLL and provenance
+        shell: pwsh
+        run: |
+          $dlls = @(Get-ChildItem upstream/build -Recurse -File -Filter "${{ matrix.target }}.dll")
+          if ($dlls.Count -ne 1) { throw "Expected one target DLL, found $($dlls.Count)" }
+          $dll = $dlls[0]
+          $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
+          if (!$binary.Contains('ALE_RecordCandidateV1')) { throw 'Cooperative adapter marker missing' }
+          New-Item -ItemType Directory -Force cooperative-output | Out-Null
+          Copy-Item $dll.FullName cooperative-output/
+          @("ALE commit=$env:GITHUB_SHA", "upstream=${{ matrix.repository }}", "upstream revision=${{ matrix.revision }}", "dllSha256=$((Get-FileHash $dll.FullName -Algorithm SHA256).Hash)", "Experimental registration reporting only; not a complete MO2 package; do not install yet.") | Set-Content cooperative-output/build-info.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cooperative-${{ matrix.target }}-EXPERIMENTAL
+          path: cooperative-output/
+          if-no-files-found: error

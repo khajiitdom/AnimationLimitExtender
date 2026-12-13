@@ -8,3 +8,6 @@ This branch is an experiment authorized by the owner. It is NOT an extension of 
 - CI validates patch application and portable API; upstream DLL compilation and runtime integration are not yet validated. No upstream repositories are modified or PRs posted by this branch.
 
 The next unresolved requirement is a supported native registration and ownership contract that can accept a distinct additional animation identity. Only after that can the cooperative producer select a real extended native binding and prove playback. Do not interpret candidate records as native success, or bypass the existing producer's rejection path. Pandora's generated identity pipeline and native consumer remain open. Final product still targets official upstream versions and original native playback.
+
+## Build status
+ALE v0.10.94 CI and patch application succeeded in run 49121871288. The unified workflow now additionally compiles each upstream DLL on Windows from its pinned checkout and validates its cooperative marker. Separate EXPERIMENTAL artifacts contain only the DLL and provenance, not full mods or an installation instruction. First upstream compilation pending CI. Keep original OAR/Injector installed. This is compilation verification for the source integration prototype, not native playback.
