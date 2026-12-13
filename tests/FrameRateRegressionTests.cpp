@@ -14,8 +14,10 @@ std::shared_ptr<PreparedSplinePlayback> MakeAsset(const SkeletonData& target,dou
         {target.boneNames[7],{{duration*.5,"half"}}}};
     asset->annotations.eventCount=3;
     asset->clip.duration=duration;asset->clip.frames=2;asset->clip.maxFrames=2;
-    DecodedPoseClip block;block.duration=duration;block.tracks.resize(2);
-    DecodedCurve a;a.degree=1;a.knots={0,0,duration,duration};a.controls={1000,1002};
+    // SplineClip samples decoded blocks in local keyframe units, not
+    // seconds. A two-keyframe block always spans one frame interval.
+    DecodedPoseClip block;block.duration=1;block.tracks.resize(2);
+    DecodedCurve a;a.degree=1;a.knots={0,0,1,1};a.controls={1000,1002};
     DecodedCurve b=a;b.controls={2000,2004};
     block.tracks[0].translation[0]=a;block.tracks[1].translation[0]=b;
     asset->clip.blocks={block};
@@ -86,6 +88,17 @@ bool CaptureScenario(const Scenario& s,const SkeletonData& target){
 // sampled transforms and raw motion regardless of frame partition.
 bool PlaybackScenario(const Scenario& s,const SkeletonData& target,bool loop){
     const auto asset=MakeAsset(target,s.duration);
+    // Independently check the fixture's time-to-keyframe normalization,
+    // including the short/long clip endpoints and midpoint.
+    for(double fraction:{0.,.5,1.}){
+        auto pose=asset->clip.sample(double(s.duration)*fraction);
+        if(!pose||pose->transforms.size()!=2||
+           std::abs(pose->transforms[0].translation[0]-(1000+2*fraction))>1e-8||
+           std::abs(pose->transforms[1].translation[0]-(2000+4*fraction))>1e-8){
+            std::cerr<<"fixture time-to-keyframe mismatch duration="<<s.duration
+                     <<" fraction="<<fraction<<"\n";return false;
+        }
+    }
     const double total=double(s.duration)*2.125;
     auto reference=asset->advance(0,total,loop);
     if(!reference||!reference->rawMotionDelta)return false;
