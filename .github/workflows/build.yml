@@ -142,10 +142,6 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ConvertedPoseEvidenceTests.cpp -o /tmp/ALEConvertedPoseEvidenceTests
           /tmp/ALEConvertedPoseEvidenceTests
-      - name: Run private pose sample service regression
-        run: |
-          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/PoseSampleServiceTests.cpp -o /tmp/ALEPoseSampleServiceTests
-          /tmp/ALEPoseSampleServiceTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:

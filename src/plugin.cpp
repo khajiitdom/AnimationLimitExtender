@@ -31,7 +31,6 @@
 #include "LiveReadinessWindow.h"
 #include "ResidentBindingEvidence.h"
 #include "CatalogFrameProbe.h"
-#include "PoseSampleService.h"
 #include "RigResourceEvidence.h"
 #include "ResourceMappingEvidence.h"
 #include "ActiveMappingEvidence.h"
@@ -84,7 +83,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.91 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.90 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -5478,24 +5477,6 @@ namespace {
             }
         } catch (const std::exception& e) { Log(std::string("Diagnostic error: ") + e.what()); }
     }
-}
-
-namespace {
-    ale::PoseSampleService privatePoseService;
-}
-extern "C" __declspec(dllexport) std::uint32_t ALE_OpenPoseV1(std::uint32_t id,
-    const unsigned char* animation,std::uint32_t animationSize,
-    const unsigned char* source,std::uint32_t sourceSize,
-    const unsigned char* target,std::uint32_t targetSize,
-    std::uint32_t confirmed,ALEPoseInfoV1* info) noexcept {
-    return privatePoseService.open(id,animation,animationSize,source,sourceSize,target,targetSize,confirmed,info);
-}
-extern "C" __declspec(dllexport) std::uint32_t ALE_SamplePoseV1(std::uint64_t handle,double seconds,
-    ALEPoseBoneV1* bones,std::uint32_t capacity,std::uint32_t* count) noexcept {
-    return privatePoseService.sample(handle,seconds,bones,capacity,count);
-}
-extern "C" __declspec(dllexport) std::uint32_t ALE_ClosePoseV1(std::uint64_t handle) noexcept {
-    return privatePoseService.close(handle);
 }
 
 extern "C" __declspec(dllexport) std::uint32_t ALE_RecordOarOverflowV1(
