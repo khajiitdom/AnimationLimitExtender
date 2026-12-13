@@ -1,4 +1,5 @@
 #pragma once
+#include "AdditionalIds.h"
 #include <cstdint>
 #include <optional>
 namespace ale {
@@ -18,7 +19,7 @@ public:
     };
     bool attach(Identity key, Entry entry) noexcept {
         if (active_ || retired_ || !key.clip || !key.character || !key.behavior ||
-            !key.set || !key.scope || entry.extended<65534 ||
+            !key.set || !key.scope || !AdditionalIds::ordinal(entry.extended) ||
             entry.observedNative>=65534) return false;
         key_=key; entry_=entry; active_=true; return true;
     }

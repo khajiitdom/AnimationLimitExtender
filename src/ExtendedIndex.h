@@ -1,4 +1,5 @@
 #pragma once
+#include "AdditionalIds.h"
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -9,14 +10,15 @@ namespace ale {
 class ExtendedIndexTable {
 public:
     using Id=std::uint32_t;
-    static constexpr Id limit=1000000, nativeCount=65534;
+    static constexpr Id limit=AdditionalIds::defaultEnd, nativeCount=65534;
     struct Entry {
         std::uintptr_t wrapper=0, binding=0, animation=0;
         bool operator==(const Entry&) const = default;
     };
     explicit ExtendedIndexTable(Id count) : entries_(count<=limit?count:0) {}
     bool put(Id id, Entry entry) {
-        if (id>=entries_.size() || !entry.wrapper || entries_[id]) return false;
+        if (id>=entries_.size() || (id>=nativeCount && id<AdditionalIds::first) ||
+            !entry.wrapper || entries_[id]) return false;
         entries_[id]=entry; return true;
     }
     std::optional<Entry> lookup(Id id) const {

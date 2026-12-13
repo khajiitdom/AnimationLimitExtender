@@ -18,5 +18,9 @@ int main() {
         !next.resolve(b,1022) || next.resolve(b,1023)) return 5;
     S invalid;
     if (invalid.attach({1,2,3,4,0},{65536,1022}) ||
-        invalid.attach(a,{65533,1022}) || invalid.attach(a,{65536,65535})) return 6;
+        invalid.attach(a,{65533,1022}) || invalid.attach(a,{65534,1022}) ||
+        invalid.attach(a,{65535,1022}) || invalid.attach(a,{1065536,1022}) ||
+        invalid.attach(a,{65536,65535})) return 6;
+    S last;
+    if(!last.attach(a,{1065535,1022})||!last.resolve(a,1022))return 7;
 }

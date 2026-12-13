@@ -45,6 +45,7 @@
 #include "AdditionalIds.h"
 #include "RejectionRegistry.h"
 #include "RejectionSnapshots.h"
+#include "RegistrationIdentityLedger.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -83,7 +84,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.90 - experimental activation observer");
+        Log("AnimationLimitExtender 0.10.92 - experimental activation observer");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -4912,6 +4913,31 @@ namespace {
             return *id;
         }catch(...){return 0;}
     }
+    // One owned snapshot of a completed target-project registration. Read-only
+    // capture using the same validated name reader as the existing catalog.
+    std::mutex registrationIdentityMutex;
+    std::shared_ptr<const ale::RegistrationIdentityLedger> registrationIdentity;
+    std::optional<std::vector<std::string>> CopyRegistrationNames(
+        RE::hkbCharacterStringData* strings) {
+        if(!strings)return {};
+        const auto addr=reinterpret_cast<std::uintptr_t>(strings);
+        std::uintptr_t data=0,vt=0;
+        std::int32_t count=0;
+        const REL::Relocation<std::uintptr_t> type{RE::hkbCharacterStringData::VTABLE[0]};
+        if(!ReadValue(addr,vt)||vt!=type.address()||!ReadValue(addr+0x30,data)||
+           !ReadValue(addr+0x38,count)||count<=0||count>65534||!data)return {};
+        std::vector<std::string> out;
+        out.reserve(static_cast<std::size_t>(count));
+        for(std::int32_t i=0;i<count;++i){
+            std::uintptr_t raw=0;std::string name;
+            if(!ReadValue(data+8ULL*i,raw)||!raw||
+               !ReadSmallString(raw&~std::uintptr_t{1},name)||name.empty())return {};
+            out.push_back(std::move(name));
+        }
+        std::uintptr_t again=0;std::int32_t n=0;
+        if(!ReadValue(addr+0x30,again)||again!=data||!ReadValue(addr+0x38,n)||n!=count)return {};
+        return out;
+    }
     std::atomic<std::uint64_t> registrationGeneration{0};
     void RegistrationProbe(RE::hkbCharacterStringData* strings, RE::hkbAnimationBindingSet* set,
         void* loader, RE::hkbBehaviorGraph* graph, const char* path, void* annotations) {
@@ -4919,6 +4945,7 @@ namespace {
         int before = 0;
         std::string snapshotProject,snapshotDirectory;
         std::uint64_t completedGeneration=0;
+        std::optional<std::vector<std::string>> originalNames;
         try {
             std::string project, directory;
             std::uintptr_t name = 0, vt = 0;
@@ -4948,8 +4975,10 @@ namespace {
             if(targetProject&&targetPath){snapshotProject="DefaultFemale";snapshotDirectory=R"(Actors\Character)";}
             if (targetProject && targetPath && set && !probeAttempted.exchange(true)) {
                 const auto& names=*reinterpret_cast<const RE::hkArray<RE::hkStringPtr>*>(addr+0x30);
-                if (names.data() && names.size()>0 && names.size()<65534)
+                if (names.data() && names.size()>0 && names.size()<65534) {
                     before=names.size();
+                    originalNames=CopyRegistrationNames(strings);
+                }
             }
         } catch (...) {}
         {
@@ -5010,6 +5039,21 @@ namespace {
                         if(id<first||id-first>=catalog.size())return nullptr;
                         return &catalog[id-first];
                     };
+                    if(!unreadable&&originalNames&&originalNames->size()==static_cast<std::size_t>(before))try{
+                        auto ledger=std::make_shared<ale::RegistrationIdentityLedger>(
+                            ale::RegistrationIdentityLedger{completedGeneration,snapshotProject,snapshotDirectory,
+                                std::move(*originalNames),catalog});
+                        const auto appended=ledger->appendedCount();
+                        if(appended){
+                            std::scoped_lock lock(registrationIdentityMutex);
+                            registrationIdentity=ledger;
+                        }
+                        Log("Registration identities: "+std::string(appended?"APPEND":"UNVERIFIED")+
+                            " before="+std::to_string(ledger->before.size())+
+                            " after="+std::to_string(ledger->after.size())+
+                            " appended="+std::to_string(appended.value_or(0))+
+                            "; callback boundary only, no producer attribution or native extension");
+                    }catch(...){}
                     const bool catalogOK=!unreadable&&lookup(first)&&lookup(last)&&
                         !lookup(static_cast<std::uint16_t>(last))&&!lookup(last+1)&&
                         *lookup(first)==catalog.front()&&*lookup(last)==catalog.back();

@@ -142,6 +142,14 @@ jobs:
         run: |
           c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ConvertedPoseEvidenceTests.cpp -o /tmp/ALEConvertedPoseEvidenceTests
           /tmp/ALEConvertedPoseEvidenceTests
+      - name: Run ordered native registration identity regression
+        run: |
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/RegistrationIdentityLedgerTests.cpp -o /tmp/ALERegistrationIdentityLedgerTests
+          /tmp/ALERegistrationIdentityLedgerTests
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ExtendedIndexTests.cpp -o /tmp/ALEExtendedIndexTests
+          /tmp/ALEExtendedIndexTests
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/ClipSidecarTests.cpp -o /tmp/ALEClipSidecarTests
+          /tmp/ALEClipSidecarTests
       - name: Compile offline inspector
         run: c++ -std=c++23 -Isrc tools/HkxInspect.cpp -o /tmp/ALEHkxInspect
   build:
