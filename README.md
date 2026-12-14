@@ -631,3 +631,6 @@ Run 49222325496 confirmed all four jobs succeeded, including real OAR and Inject
 
 ### 2026-12-15 — all cooperative source builds verified
 GitHub Actions run 49384916020 succeeded for ALE, OAR, Injector and Pandora backend. Still no runtime binding integration. See [native binding integration dependency and draft maintainer questions](docs/cooperative-native-binding-gap.md). No implementation version bump, no runtime or build request.
+
+## Dynamic Slot Virtualization — separate experimental branch
+The owner explicitly approved trying dynamic slot virtualization on 2026-12-15. Branch experimental/dynamic-slot-virtualization preserves the cooperative baseline (6841ddf), permits safe slot recycling only when native lifecycle is proven, and does not replace main. See [dynamic slot virtualization implementation gate and Community Behaviors Animation 64 source reference](docs/dynamic-slot-virtualization.md). The new source discovery does not establish OAR compatibility or capacity; no new binary version, no requested build/runtime test.
