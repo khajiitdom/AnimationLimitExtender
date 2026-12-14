@@ -34,9 +34,21 @@ internal static class Program
                 }
                 return 0;
             }
+            if (args.Length == 4 && args[0] == "inspect")
+            {
+                var project = ReadManifest(args[1]).Projects.SingleOrDefault(
+                    p => string.Equals(p.Project, args[2], StringComparison.Ordinal))
+                    ?? throw new InvalidDataException("Exact project identifier not found");
+                var root = GeneratedRoot(args[1]);
+                RequireLastName(project, args[3]);
+                var audit = GraphAudit.Scan(root.FullName, args[3], project.AnimationNames.Length - 1);
+                Console.WriteLine(JsonSerializer.Serialize(audit, new JsonSerializerOptions { WriteIndented = true }));
+                return audit.EligibleForOfflineCandidate ? 0 : 3;
+            }
             if (args.Length != 6 || args[0] != "create" || args[5] != "--ordinary-clip-only")
             {
                 Console.Error.WriteLine("list <Pandora manifest>");
+                Console.Error.WriteLine("inspect <Pandora manifest> <project> <exact last added name>");
                 Console.Error.WriteLine("create <Pandora manifest> <project> <exact last added name> <new empty output directory> --ordinary-clip-only");
                 Console.Error.WriteLine("For an isolated experiment only. Do not use synchronized, paired, locomotion or root-motion-dependent clips. No graph validation or in-game guarantee.");
                 return 2;
@@ -113,7 +125,7 @@ internal static class Program
 
     private static string Digest(Stream stream) => Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
 
-    private static void Create(string manifestPath, string projectName, string expected, string output)
+    private static DirectoryInfo GeneratedRoot(string manifestPath)
     {
         var manifestFile = new FileInfo(manifestPath);
         var plugins = manifestFile.Directory ?? throw new InvalidDataException("Invalid manifest path");
@@ -122,13 +134,26 @@ internal static class Program
         if (!plugins.Name.Equals("Plugins", StringComparison.OrdinalIgnoreCase) ||
             !skse.Name.Equals("SKSE", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Expected manifest under generated SKSE/Plugins");
-        var project = ReadManifest(manifestFile.FullName).Projects.SingleOrDefault(
-            p => string.Equals(p.Project, projectName, StringComparison.Ordinal))
-            ?? throw new InvalidDataException("Exact project identifier not found");
+        return root;
+    }
+
+    private static void RequireLastName(ProjectEntry project, string expected)
+    {
         var original = project.AnimationNames;
         if (original.Length <= project.InitialNameCount || !UniqueTail(original) ||
             !string.Equals(original[^1], expected, StringComparison.Ordinal))
             throw new InvalidDataException("Only the exact unique final added animation may be omitted");
+    }
+
+    private static void Create(string manifestPath, string projectName, string expected, string output)
+    {
+        var manifestFile = new FileInfo(manifestPath);
+        var root = GeneratedRoot(manifestPath);
+        var project = ReadManifest(manifestFile.FullName).Projects.SingleOrDefault(
+            p => string.Equals(p.Project, projectName, StringComparison.Ordinal))
+            ?? throw new InvalidDataException("Exact project identifier not found");
+        var original = project.AnimationNames;
+        RequireLastName(project, expected);
         if (string.IsNullOrWhiteSpace(project.CharacterFile) || Path.IsPathRooted(project.CharacterFile))
             throw new InvalidDataException("Character path must be relative");
         var source = Path.GetFullPath(Path.Combine(root.FullName, project.CharacterFile));
@@ -155,6 +180,9 @@ internal static class Program
         }
         if (!names.SequenceEqual(original, StringComparer.Ordinal))
             throw new InvalidDataException("Serialized name order differs from generated manifest");
+        var graphAudit = GraphAudit.Scan(root.FullName, expected, original.Length - 1);
+        if (!graphAudit.EligibleForOfflineCandidate)
+            throw new InvalidDataException("Graph review did not identify a unique ordinary clip; run inspect for details");
         names.RemoveAt(names.Count - 1);
 
         // Deliberately not a MO2-ready tree. A later isolated runtime test
@@ -188,7 +216,8 @@ internal static class Program
                 originalCount = original.Length,
                 candidateCount = original.Length - 1,
                 runtimePlaybackVerified = false,
-                otherSerializedFieldsVerified = false
+                otherSerializedFieldsVerified = false,
+                graphAudit
             };
             using (var file = new FileStream(Path.Combine(destinationRoot, "pilot-report.json"), FileMode.CreateNew))
                 JsonSerializer.Serialize(file, report, new JsonSerializerOptions { WriteIndented = true });
