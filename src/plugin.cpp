@@ -47,6 +47,7 @@
 #include "RejectionSnapshots.h"
 #include "RegistrationIdentityLedger.h"
 #include "CooperativeCandidates.h"
+#include "OpenAnimationReplacerAPI-Animations.h"
 #include <RE/H/hkaAnimationBinding.h>
 #include <RE/B/BSResourceNiBinaryStream.h>
 #include <RE/H/hkRefPtr.h>
@@ -85,7 +86,8 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.94 - experimental coordinated registration");
+        Log("AnimationLimitExtender 0.10.95 - experimental coordinated registration");
+        Log("Idle pilot logging: Q7_Idle / MT_Idle; activation evidence only; OAR selection queried via public API");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
         Log(std::string("Secondary log open: ") + (secondaryLog.is_open() ? "yes" : "no"));
@@ -1017,8 +1019,113 @@ namespace {
         Log("HKX live stage 92: "+std::string(valid==4?"PASS":"INCONCLUSIVE")+
             " lifecycle vtable inventory only; no deactivation hook");
     }
+    // Targeted read-only logging inside the already installed activation
+    // observer. No additional hooks, playback changes or retained clip pointers.
+    std::atomic<unsigned> idlePilotSamples{0};
+    constexpr unsigned kIdlePilotLimit=24;
+    std::string PilotString(const char* value) {
+        if(!value)return {};
+        std::string copy(value);
+        if(copy.size()>4096)return {};
+        for(auto& ch:copy)if(ch=='\r'||ch=='\n')ch=' ';
+        return copy;
+    }
+    bool PilotFile(std::string_view value,const char* expected) {
+        const auto slash=value.find_last_of("/\\");
+        const auto leaf=slash==std::string_view::npos?value:value.substr(slash+1);
+        return _stricmp(std::string(leaf).c_str(),expected)==0;
+    }
+    OAR_API::Animations::IAnimationsInterface1* IdlePilotOarAPI() {
+        // The pinned OAR public API explicitly supports external plugin queries.
+        // Only call from existing activation observation, after plugin load.
+        static auto* api=[]()->OAR_API::Animations::IAnimationsInterface1*{
+            const auto module=::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+            if(!module)return nullptr;
+            const auto request=reinterpret_cast<OAR_API::Animations::_RequestPluginAPI_Animations>(
+                ::GetProcAddress(module,"RequestPluginAPI_Animations"));
+            if(!request)return nullptr;
+            const auto* declaration=SKSE::PluginDeclaration::GetSingleton();
+            if(!declaration)return nullptr;
+            return request(OAR_API::Animations::InterfaceVersion::V1,
+                declaration->GetName().data(),declaration->GetVersion());
+        }();
+        return api;
+    }
+    struct IdlePilotInput {
+        unsigned serial=0;
+        bool selected=false;
+        std::string clipName,animationName,project;
+        std::uint16_t index=0xffff;
+    };
+    IdlePilotInput BeginIdlePilot(RE::hkbClipGenerator* clip,const RE::hkbContext& context) noexcept {
+        IdlePilotInput result;
+        try{
+            if(!clip||idlePilotSamples.load(std::memory_order_relaxed)>=kIdlePilotLimit)return result;
+            result.clipName=PilotString(clip->name.c_str());
+            result.animationName=PilotString(clip->animationName.c_str());
+            if(!PilotFile(result.animationName,"Q7_Idle.hkx")&&
+               !PilotFile(result.animationName,"MT_Idle.hkx")&&
+               _stricmp(result.clipName.c_str(),"MT_Idle")!=0)return result;
+            auto n=idlePilotSamples.load(std::memory_order_relaxed);
+            while(n<kIdlePilotLimit&&!idlePilotSamples.compare_exchange_weak(n,n+1,std::memory_order_relaxed)){}
+            if(n>=kIdlePilotLimit)return result;
+            result.serial=n;
+            result.index=clip->animationBindingIndex;
+            if(context.character&&context.character->setup){
+                const auto* data=context.character->setup->data.get();
+                const auto* strings=data?data->stringData.get():nullptr;
+                if(strings)result.project=PilotString(strings->name.c_str());
+            }
+            result.selected=true;
+            Log("ALE idle pilot #"+std::to_string(n)+" before: project="+result.project+
+                " clip="+result.clipName+" animation="+result.animationName+
+                " index="+std::to_string(result.index));
+        }catch(...){}
+        return result;
+    }
+    void EndIdlePilot(const IdlePilotInput& input,RE::hkbClipGenerator* clip,
+                      const RE::hkbContext& context) noexcept {
+        if(!input.selected||!clip)return;
+        try{
+            auto* api=IdlePilotOarAPI();
+            std::string replacement,variant,submod,mod;
+            if(api){
+                const auto info=api->GetCurrentReplacementAnimationInfo(clip);
+                replacement=PilotString(info.animationPath.c_str());
+                variant=PilotString(info.variantFilename.c_str());
+                submod=PilotString(info.subModName.c_str());
+                mod=PilotString(info.modName.c_str());
+            }
+            const auto after=PilotString(clip->animationName.c_str());
+            const auto* control=clip->animationControl.get();
+            const auto* binding=control?control->binding:nullptr;
+            const auto* animation=binding?binding->animation.get():nullptr;
+            const bool pilotPath=PilotFile(input.animationName,"Q7_Idle.hkx")||PilotFile(after,"Q7_Idle.hkx");
+            const char* classification=!api?"OAR_API_UNAVAILABLE":
+                !replacement.empty()?"OAR_REPLACEMENT_ACTIVE":
+                !pilotPath?"ORIGINAL_IDLE_NOT_PILOT":
+                !animation?"PILOT_CONTROL_NOT_READY":
+                clip->animationBindingIndex!=0xffff?"PILOT_INDEXED_CONTROL_PRESENT":
+                "PILOT_SENTINEL_CONTROL_PRESENT";
+            std::ostringstream out;
+            out<<"ALE idle pilot #"<<input.serial<<" after: project="<<input.project
+               <<" clip="<<input.clipName<<" animation="<<after
+               <<" index="<<clip->animationBindingIndex
+               <<" oarAPI="<<(api?"available":"unavailable")
+               <<" oarReplacement="<<(replacement.empty()?"<none reported>":replacement)
+               <<" oarVariant="<<variant<<" oarSubmod="<<submod<<" oarMod="<<mod
+               <<" control="<<(control!=nullptr)<<" binding="<<(binding!=nullptr)
+               <<" animationPresent="<<(animation!=nullptr);
+            if(animation)out<<" duration="<<animation->duration;
+            out<<" "<<classification<<" snapshot={"<<ObserveBinding(clip,context)
+               <<"}; activation snapshot only; no pose or file-content proof";
+            Log(out.str());
+        }catch(...){}
+    }
+
     void ActivationObserver(RE::hkbClipGenerator* clip, const RE::hkbContext& context) {
         const auto original = previousActivate.load(std::memory_order_acquire);
+        const auto pilot=BeginIdlePilot(clip,context);
         // Installed only after the previous function has been published.
         ObserveProbeOnActivation(context);
         auto sample = activationSamples.load(std::memory_order_relaxed);
@@ -1041,7 +1148,9 @@ namespace {
                     }
                 }catch(...){}
             }
-            original(clip, context); return;
+            original(clip, context);
+            EndIdlePilot(pilot,clip,context);
+            return;
         }
         std::string before;
         ale::ClipSidecar sidecar;
@@ -1093,6 +1202,7 @@ namespace {
             }
             original(clip, context);
         }
+        EndIdlePilot(pilot,clip,context);
         const auto hitsAfter=readerTelemetry?::InterlockedCompareExchange(&readerTelemetry->hits,0,0):0;
         if(attached){
             try {Log("HKX live stage 97: OBSERVED global reader delta="+std::to_string(hitsAfter-hitsBefore)+
