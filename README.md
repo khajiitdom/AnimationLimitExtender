@@ -8,7 +8,7 @@
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
 | Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
-| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 run 49222325496: ALE, OAR and Injector jobs succeeded; Pandora producer build pending |
+| Last explicitly reported successful baseline | v0.10.94 experimental branch: all five CI jobs passed in run 49384916020; main stays at v0.10.93 |
 | Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
@@ -628,3 +628,6 @@ Run 49124361200: portable-lifecycle, ALE Windows build/package and cooperative O
 
 ### v0.10.94 — Pandora generated identity producer (experimental branch)
 Run 49222325496 confirmed all four jobs succeeded, including real OAR and Injector adapter DLL builds. Add a pinned Pandora source adapter at the successful completion of NemesisAssembler.ApplyPatchesAsync (after export and animation-data tasks complete). Export ordered animation-name lists for active successful character packs with project identifiers, relative output paths and SHA256 of actual character HKX. This is a generated identity manifest, not an authoritative runtime binding map or verified serialization. Preserve original generation and failure results. Build the modified Pandora.Skyrim backend via .NET 10 in the existing unified workflow; separate experimental assembly only. See integrations/pandora/README.md. No ALE C++ changes, no new version, no installation/runtime test, no native capacity claim. Native extended registration and binding remain unresolved. CI pending for Pandora adapter.
+
+### 2026-12-15 — all cooperative source builds verified
+GitHub Actions run 49384916020 succeeded for ALE, OAR, Injector and Pandora backend. Still no runtime binding integration. See [native binding integration dependency and draft maintainer questions](docs/cooperative-native-binding-gap.md). No implementation version bump, no runtime or build request.
