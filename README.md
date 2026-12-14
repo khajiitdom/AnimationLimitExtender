@@ -8,7 +8,7 @@
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
 | Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
-| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 CI run 49121871288 succeeded after packaging fix; full cooperative upstream build jobs pending |
+| Last explicitly reported successful baseline | v0.10.93, GitHub Actions run 49117556892 success confirmed; experimental v0.10.94 CI run 49121871288 succeeded after packaging fix; OAR cooperative DLL compiled successfully in run 49124361200; Injector blocked by Windows newline conversion in source adapter, fix pending CI |
 | Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
@@ -622,3 +622,6 @@ Workflow run 49119658338 failed in Package because the version-specific DLL log 
 
 ### v0.10.94 — build both cooperative upstream DLLs (same ALE version)
 CI run 49121871288 succeeded after the packaging correction. Extend the same workflow with two separate Windows matrix jobs using pinned upstream repositories and their own CMake configuration (OAR github-actions preset, recursive submodules; Injector static triplet and pinned CommonLib fetch). Build actual adapter-bearing DLL targets, require the ALE_RecordCandidateV1 marker, and upload each with source revisions and SHA256 as separate EXPERIMENTAL artifacts. Main and ALE C++ unchanged; these are not complete MO2 mods or runtime evidence. The upstream builds have not yet been run successfully; CI pending. No runtime test or increase in actual capacity. Native binding integration remains blocked.
+
+### v0.10.94 — preserve upstream source line endings (same version)
+Run 49124361200: portable-lifecycle, ALE Windows build/package and cooperative OAR build succeeded. Injector failed before compilation at git diff --check after Python text-mode source rewriting on Windows introduced CRLF changes throughout files. Apply exact UTF-8 byte anchors, preserve existing LF/CRLF per anchor, write source and copied headers as bytes. Keep strict revision/anchor and diff checks. No C++ or native limit changes; no runtime test. Injector compilation and native binding remain unverified. CI pending.

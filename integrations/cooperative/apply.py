@@ -48,12 +48,30 @@ def main():
     prepared = {}
     for relative, edits in PATCHES[args.producer].items():
         path = root / relative
-        original = path.read_text(encoding="utf-8")
+        # Preserve exact bytes, including the checkout's LF/CRLF convention.
+        # Path.read_text/write_text translate newlines on Windows, which can
+        # turn an otherwise minimal source patch into a full-file diff.
+        original = path.read_bytes()
         changed = original
         for before, after in edits:
-            if changed.count(before) != 1:
-                raise SystemExit(f"Source anchor mismatch: {relative}: {before[:80]}")
-            changed = changed.replace(before, after, 1)
+            lf = before.encode("utf-8")
+            crlf = lf.replace(b"\n", b"\r\n")
+            if lf == crlf:
+                anchor = lf
+                # Single-line anchor: choose the line ending immediately
+                # following it rather than changing the surrounding bytes.
+                if changed.count(anchor) != 1:
+                    raise SystemExit(f"Source anchor mismatch: {relative}: {before[:80]}")
+                end = changed.index(anchor) + len(anchor)
+                newline = b"\r\n" if changed[end:end + 2] == b"\r\n" else b"\n"
+            else:
+                matches = [(key, ending) for key, ending in ((lf, b"\n"), (crlf, b"\r\n"))
+                           if changed.count(key) == 1]
+                if len(matches) != 1 or changed.count(lf) + changed.count(crlf) != 1:
+                    raise SystemExit(f"Source anchor mismatch: {relative}: {before[:80]}")
+                anchor, newline = matches[0]
+            replacement = after.encode("utf-8").replace(b"\n", newline)
+            changed = changed.replace(anchor, replacement, 1)
         prepared[path] = changed
         for name, source in (
             ("ALECooperativeAdapter.h", BASE / "ALECooperativeAdapter.h"),
@@ -62,10 +80,10 @@ def main():
             dest = path.parent / name
             if dest.exists():
                 raise SystemExit(f"Refusing to overwrite {dest}")
-            prepared[dest] = source.read_text(encoding="utf-8")
+            prepared[dest] = source.read_bytes()
     if not args.check:
         for path, data in prepared.items():
-            path.write_text(data, encoding="utf-8")
+            path.write_bytes(data)
     print(f"{args.producer}: pinned reporting adapter {'validated' if args.check else 'applied'}; native registration semantics unchanged")
 
 if __name__ == "__main__":
