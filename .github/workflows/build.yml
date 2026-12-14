@@ -300,3 +300,47 @@ jobs:
           name: Cooperative-${{ matrix.target }}-EXPERIMENTAL
           path: cooperative-output/
           if-no-files-found: error
+
+  cooperative-pandora:
+    name: Cooperative source build (pandora)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Monitor221hz/Pandora-Behaviour-Engine-Plus
+          ref: 1f26bbc2eb3ab5222916495af164b756bb0e5775
+          path: upstream-pandora
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Apply Pandora producer adapter
+        shell: pwsh
+        run: |
+          python integrations/pandora/apply.py upstream-pandora
+          if ($LASTEXITCODE -ne 0) { throw 'Pandora source adapter failed' }
+          git -C upstream-pandora diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Pandora source diff validation failed' }
+      - name: Build cooperative Skyrim backend
+        shell: pwsh
+        run: |
+          dotnet build upstream-pandora/Pandora.Skyrim/Pandora.Skyrim.csproj --configuration Release --output pandora-build
+          if ($LASTEXITCODE -ne 0) { throw 'Pandora backend build failed' }
+      - name: Package experimental assembly
+        shell: pwsh
+        run: |
+          $dll = 'pandora-build/Pandora.Skyrim.dll'
+          if (!(Test-Path $dll)) { throw 'Pandora Skyrim backend missing' }
+          New-Item -ItemType Directory -Force pandora-experimental | Out-Null
+          Copy-Item $dll pandora-experimental/
+          @("ALE commit=$env:GITHUB_SHA", "Pandora revision=1f26bbc2eb3ab5222916495af164b756bb0e5775", "dllSha256=$((Get-FileHash $dll -Algorithm SHA256).Hash)", "Experimental producer assembly only; do not install.") | Set-Content pandora-experimental/build-info.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cooperative-Pandora-Skyrim-EXPERIMENTAL
+          path: pandora-experimental/
+          if-no-files-found: error

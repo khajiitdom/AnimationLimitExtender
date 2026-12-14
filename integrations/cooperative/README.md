@@ -13,3 +13,5 @@ The next unresolved requirement is a supported native registration and ownership
 ALE v0.10.94 CI and patch application succeeded in run 49121871288. The unified workflow now additionally compiles each upstream DLL on Windows from its pinned checkout and validates its cooperative marker. Separate EXPERIMENTAL artifacts contain only the DLL and provenance, not full mods or an installation instruction. First upstream compilation pending CI. Keep original OAR/Injector installed. This is compilation verification for the source integration prototype, not native playback.
 
 Run 49124361200: ALE and OAR jobs succeeded. Injector stopped before compilation at git diff --check due to newline conversion. The adapter now preserves original bytes and LF/CRLF line endings instead of text-mode rewriting. Strict diff validation retained. Injector re-run pending; no installation requested.
+
+All four jobs passed in run 49222325496, including both upstream DLLs. The same branch now also contains the [Pandora generated identity adapter](../pandora/README.md), with backend compilation pending. These are producer interfaces only; no native owning backend yet.
