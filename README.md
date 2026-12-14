@@ -13,7 +13,7 @@
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
 | Product target | +200,000 initially, eventually +1,000,000 playable animation identities, including Pandora-generated, original OAR 64K and Animation Injector in the same installation |
-| Preferred architecture | Effective native 32-bit extension via internal sidecar, retaining Skyrim/Havok playback; no dynamic slot recycling as the primary solution |
+| Preferred architecture | Dynamic slot virtualization experiment now owner-approved on separate branch; prior native 32-bit experiment retained. Native Havok playback remains mandatory. |
 | Verified additional playable capacity | **0** |
 | Release readiness | Roughly 25% engineering estimate (not measured, not a guarantee; old 83% estimate withdrawn) |
 
@@ -25,7 +25,7 @@
 - Validate OStim, BFCO, HipGuard, ordinary idle/walk/run/jump, blending, transitions, root motion, paired/synchronized animations and save/load or graph teardown. Do not claim compatibility based on DLL coexistence alone.
 - User should not manually convert HKX files, add ALE-specific animation configs, edit OAR or Injector, or select assets by ALE IDs during normal gameplay.
 - Target is additional logical playable identities beyond existing supported registrations. Do not add OAR, Injector and Pandora displayed counts blindly: they can share a project/binding namespace. Report per-project counts, distinct identities, aliases, and actual successfully selected playback separately.
-- Goal is no extra slot-recycling dependency; reasonable memory and loading performance, including low/variable frame rates such as 15–30 FPS. Performance requires actual measurement.
+- Owner approved dynamic slot recycling only on the experimental virtualization branch; reasonable memory and loading performance, including low/variable frame rates such as 15–30 FPS. Performance requires actual measurement.
 - Do not assume the target is feasible with unchanged upstream DLLs. If the source reveals an unavoidable incompatible contract, document it and ask the owner before changing that product constraint.
 
 ## 2. Architecture and namespace
@@ -634,3 +634,6 @@ GitHub Actions run 49384916020 succeeded for ALE, OAR, Injector and Pandora back
 
 ## Dynamic Slot Virtualization — separate experimental branch
 The owner explicitly approved trying dynamic slot virtualization on 2026-12-15. Branch experimental/dynamic-slot-virtualization preserves the cooperative baseline (6841ddf), permits safe slot recycling only when native lifecycle is proven, and does not replace main. See [dynamic slot virtualization implementation gate and Community Behaviors Animation 64 source reference](docs/dynamic-slot-virtualization.md). The new source discovery does not establish OAR compatibility or capacity; no new binary version, no requested build/runtime test.
+
+### Isolated unrostered native clip pilot
+The owner requested independent development using Community Behaviors as a GPL source reference, without contacting maintainers. CB's public loader and dynamic clip source depend on private CB SDK/HKY-SDK (upstream README); direct compilation/reuse is not currently possible. Add an independent GPL offline tool built with the pinned Pandora HKX2E serializer. It creates an isolated candidate character HKX with a single final added unique name omitted, preserving all preceding ordinals and verifying manifest hash/name order and output round-trip name order. This tests a potential prerequisite/alternative native loading route described by CB, not dynamic slot recycling; no native backend, no automatic install, no actual additional playback. Other serialized fields and graph dependencies not verified. See tools/unrostered-pilot/README.md. CI pending. Keep main and coordinated-native branch unchanged.

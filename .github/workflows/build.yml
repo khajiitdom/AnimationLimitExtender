@@ -331,6 +331,12 @@ jobs:
         run: |
           dotnet build upstream-pandora/Pandora.Skyrim/Pandora.Skyrim.csproj --configuration Release --output pandora-build
           if ($LASTEXITCODE -ne 0) { throw 'Pandora backend build failed' }
+      - name: Build isolated HKX pilot utility
+        shell: pwsh
+        run: |
+          Copy-Item tools/unrostered-pilot upstream-pandora/ALE.UnrosteredPilot -Recurse
+          dotnet publish upstream-pandora/ALE.UnrosteredPilot/ALE.UnrosteredPilot.csproj --configuration Release --output pilot-build --self-contained false
+          if ($LASTEXITCODE -ne 0) { throw 'Pilot utility build failed' }
       - name: Package experimental assembly
         shell: pwsh
         run: |
@@ -343,4 +349,17 @@ jobs:
         with:
           name: Cooperative-Pandora-Skyrim-EXPERIMENTAL
           path: pandora-experimental/
+          if-no-files-found: error
+
+      - name: Package offline pilot
+        shell: pwsh
+        run: |
+          if (!(Test-Path pilot-build/ALE.UnrosteredPilot.dll)) { throw 'Pilot assembly missing' }
+          Copy-Item tools/unrostered-pilot/README.md pilot-build/
+          Copy-Item tools/unrostered-pilot/COPYING pilot-build/
+          @("ALE commit=$env:GITHUB_SHA", "Pandora revision=1f26bbc2eb3ab5222916495af164b756bb0e5775", "Offline candidate tool; no native runtime integration") | Set-Content pilot-build/build-info.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ALE-UnrosteredPilot-EXPERIMENTAL
+          path: pilot-build/
           if-no-files-found: error
