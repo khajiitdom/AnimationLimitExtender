@@ -1,21 +1,33 @@
 # Animation Limit Extender (ALE)
 
-> **START HERE — current project handoff, 2026-12-13.** This section is authoritative for the current product direction. The long version history below is historical research, not evidence of shipped features. Read this section first when resuming in a new chat. Update it after meaningful implementation or validation changes.
+> **START HERE — current project handoff, 2026-12-16.** This section is authoritative for the current product direction. The long version history below is historical research, not evidence of shipped features. Read this section first when resuming in a new chat. Update it after meaningful implementation or validation changes.
 
 **Status: experimental SKSE research plugin; not a functioning animation-limit extender yet.**
 
 | Item | Current state |
 | --- | --- |
 | Repository | [khajiitdom/AnimationLimitExtender](https://github.com/khajiitdom/AnimationLimitExtender), main |
-| Current code version | v0.10.94 on experimental/coordinated-native-extension; main unchanged at v0.10.93 |
+| Current code version | v0.10.96 on experimental/dynamic-slot-virtualization, main unchanged at v0.10.93 |
 | Last explicitly reported successful baseline | v0.10.94 experimental branch: all five CI jobs passed in run 49384916020; main stays at v0.10.93 |
-| Configured tests | 73 CTest targets on the experimental branch; target count is not a verified pass count |
+| Configured tests | 74 CTest targets on the experimental branch; target count is not a verified pass count |
 | Primary runtime | Skyrim SE/AE 1.6.1170, Windows x64, SKSE, MO2 |
 | Additional supported runtime goal | Other 1.6.x and 1.7.x runtimes, including requested 1.7.104; not validated |
 | Product target | +200,000 initially, eventually +1,000,000 playable animation identities, including Pandora-generated, original OAR 64K and Animation Injector in the same installation |
 | Preferred architecture | Dynamic slot virtualization experiment now owner-approved on separate branch; prior native 32-bit experiment retained. Native Havok playback remains mandatory. |
 | Verified additional playable capacity | **0** |
 | Release readiness | Roughly 25% engineering estimate (not measured, not a guarantee; old 83% estimate withdrawn) |
+
+### Stage A test, v0.10.96
+
+This is an opt-in native-to-native test on Skyrim 1.6.1170. No additional slot has been demonstrated. Keep the original OAR DLL with its existing increased limit. ALE v0.10.95 logged the effective setting as 65,534 in the 2026-12-15 09:57:18 session. Do not type 65536 into a 16-bit OAR INI setting.
+
+1. Use a separate MO2 test profile that already loads normally with OAR and Animation Injector. Disable both unrostered HKX pilots and the Q7 positive control. Keep a visible ordinary OAR MT_Idle replacement for the female player. Do not use an overflowing Pandora build.
+2. In the ALE package only, change `EnableIdleDonor=0` to `EnableIdleDonor=1` under [Experimental] in SKSE/Plugins/AnimationLimitExtender.ini. Retain the activation and registration observers. Donor mode suspends the old queue diagnostic suite. The existing paired Activate/Deactivate hook chain and exact native reader must be present.
+3. Start fresh, load a test save with a DefaultFemale player, enter third person, walk then stop without drawing a weapon. Repeat the same transition after a few seconds, let the idle play and walk again. The first eligible idle learns the real OAR selection. A main-thread Queue request holds the original female MT_Idle. Only one subsequent matching activation can use that donor. Variant changes or missing residency can cause fallback. Do not save during this experiment.
+4. Check the ALE donor lines in AnimationLimitExtender.runtime.log. Look for baseline, READY, CONTROL_MATCH, DEACTIVATED, RELEASED. A control match requires an unchanged OAR index and donor binding/animation distinct from the live native slot. Check actual movement visually. A control match alone cannot prove correct pose, blending, events or cleanup. Send the log and the visible result, including any T-pose.
+5. Exit Skyrim completely and turn the option off. No active request is reused across loads. With a changed graph, ambiguous Queue state, missing deactivation or shutdown during playback, a single request and graph pin can be retained until process exit. Do not reload in the same process to repeat the trial. CTD or a wrong pose remains possible. There is no change to OAR files, registration, clip indices, the roster, or the Pandora warning.
+
+Linux CI checks the assembled image against the embedded reader and executes the same x64 bytes with simulated slots, including fallback and flags. This does not validate the game ABI or live loader lifetime. The legacy private reader test exercises the default implementation only.
 
 ## 1. Product requirements — do not change these implicitly
 
@@ -55,7 +67,7 @@ Do not confuse:
 - `IndependentRegistry.h`: portable payload ownership; not native registration.
 - `RegistrationIdentityLedger.h`: ordered before/after names of one successful target registration callback; no producer attribution. No renumbering. Only DefaultFemale / Actors\\Character currently.
 - `BindingPool.h`, `SlotResolver.h`, `ReleaseEvidence.h`: former slot-virtualization experiments; fake backend, no actual owning Havok adapter. Alternative only, not chosen main architecture.
-- `src/plugin.cpp`: native diagnostics and guarded observers, plus existing lookup experiment whose live path remains fallback-only. Do not treat an installed observer or private lookup test as native extended playback.
+- `src/plugin.cpp`: native diagnostics and guarded observers, with fallback-only lookup by default. The separate opt-in Stage A path attempts one native-to-native redirect. Do not treat an installed observer or private lookup test as native extended playback.
 - Portable HKX decoders, mapping and private playback classes: useful historical research; not the main project objective and not an engine substitute. Stop adding pose-only milestones unless a concrete native dependency requires them.
 - `integrations/oar/apply.py`: optional historical source bridge for an experimental OAR build. Not invoked by original OAR, not a complete native selection path, excludes unsupported variant/synchronized cases. Not a requirement for ordinary users.
 

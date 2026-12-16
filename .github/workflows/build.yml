@@ -6,6 +6,12 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - name: Verify and execute the Stage A reader against simulated native slots
+        run: |
+          as --64 tests/DonorReader.S -o /tmp/donor.o
+          objcopy -O binary -j .text /tmp/donor.o /tmp/donor.bin
+          c++ -std=c++23 -O2 -Wall -Wextra -Werror -pedantic -pthread -Isrc tests/DonorReaderTests.cpp tests/DonorReaderHarness.S -o /tmp/ALEDonorReaderTests
+          /tmp/ALEDonorReaderTests /tmp/donor.bin
       - name: Compile and run shared lifecycle simulator
         run: |
           c++ -std=c++23 -Wall -Wextra -Werror -pedantic -Isrc tests/RuntimeSimulator.cpp -o /tmp/ALERuntimeSimulator
@@ -217,7 +223,7 @@ jobs:
           $expectedMarker = "AnimationLimitExtender $version - experimental coordinated registration"
           if (!$binary.Contains($expectedMarker)) { throw "DLL build identity mismatch: expected '$expectedMarker'" }
           if (!$binary.Contains('Activation observer: installed; chained to ')) { throw 'DLL build identity mismatch: activation observer marker missing' }
-          @('[Experimental]', 'EnableActivationObserver=1', 'EnableLoaderObserver=0', 'EnableRegistrationProbe=1', 'EnableNativeQueueProbe=1') | Set-Content package/SKSE/Plugins/AnimationLimitExtender.ini -Encoding ascii
+          @('[Experimental]', 'EnableActivationObserver=1', 'EnableLoaderObserver=0', 'EnableRegistrationProbe=1', 'EnableNativeQueueProbe=1', 'EnableIdleDonor=0') | Set-Content package/SKSE/Plugins/AnimationLimitExtender.ini -Encoding ascii
           @("commit=$env:GITHUB_SHA", "version=$version", "dllSha256=$((Get-FileHash $dll -Algorithm SHA256).Hash)") | Set-Content package/build-info.txt -Encoding ascii
           @('[General]', 'modid=0', "version=$version", 'newestVersion=', 'category=""', 'installationFile=Animation Limit Extender.zip', 'repository=') | Set-Content package/meta.ini -Encoding ascii
       - name: Include offline inspector

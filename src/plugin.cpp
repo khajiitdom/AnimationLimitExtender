@@ -22,6 +22,8 @@
 #include "VirtualRegistry.h"
 #include "ExtendedIndex.h"
 #include "ClipSidecar.h"
+#include "DonorReader.h"
+#include <intrin.h>
 #include "PackfileView.h"
 #include "SplineValidation.h"
 #include "CatalogBinding.h"
@@ -86,7 +88,7 @@ namespace {
         std::error_code ec;
         const auto secondary = fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.runtime.log", ec);
         if (!ec) secondaryLog.open(secondary, std::ios::trunc);
-        Log("AnimationLimitExtender 0.10.95 - experimental coordinated registration");
+        Log("AnimationLimitExtender 0.10.96 - experimental coordinated registration");
         Log("Idle pilot logging: Q7_Idle / MT_Idle; activation evidence only; OAR selection queried via public API");
         Log("Research target: " + std::to_string(kResearchTarget) + " ADDITIONAL logical IDs per project (legacy diagnostic budget only; inventory uses candidate count); NOT an active engine limit.");
         Log(std::string("Primary log open: ") + (primaryLog.is_open() ? "yes" : "no"));
@@ -627,6 +629,9 @@ namespace {
     ReaderTelemetry* readerTelemetry=nullptr;
     std::uintptr_t readerStub=0;
     bool readerInstalled=false;
+    bool donorEnabled=false;
+    ale::donor::Gate* donorGate=nullptr;
+    static_assert(sizeof(ReaderTelemetry)==ale::donor::gateOffset-ale::donor::telemetryOffset);
     // The exact same lookup core is used in the native detour and private
     // executable test. The live descriptor is permanently zero: no engine
     // array can match its privateArray. No live pointer is published.
@@ -688,7 +693,7 @@ namespace {
             Log("Sidecar batch stage 1: SKIP full unsigned lookup block mismatch"); return;
         }
         auto& trampoline=SKSE::GetTrampoline();
-        constexpr std::size_t allocation=119;
+        const std::size_t allocation=donorEnabled?sizeof(ale::donor::Image)+7:119;
         if (trampoline.free_size()<allocation) {
             Log("Sidecar batch stage 1: SKIP insufficient trampoline"); return;
         }
@@ -703,10 +708,19 @@ namespace {
         if (delta < -2147483647LL-1 || delta>2147483647LL) {
             Log("Sidecar batch stage 1: SKIP rel32 out of range"); return;
         }
-        const auto code=BuildReaderCode(fn.address()+0x180);
-        std::memcpy(memory,code.data(),code.size());
-        readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+kReaderDataOffset);
-        if (!::FlushInstructionCache(::GetCurrentProcess(),memory,code.size())) {
+        std::size_t length=0;
+        if(donorEnabled) {
+            const auto code=ale::donor::build(fn.address()+0x180);
+            length=code.size();
+            std::memcpy(memory,code.data(),length);
+            readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+ale::donor::telemetryOffset);
+        } else {
+            const auto code=BuildReaderCode(fn.address()+0x180);
+            length=code.size();
+            std::memcpy(memory,code.data(),length);
+            readerTelemetry=reinterpret_cast<ReaderTelemetry*>(memory+kReaderDataOffset);
+        }
+        if (!::FlushInstructionCache(::GetCurrentProcess(),memory,length)) {
             readerTelemetry=nullptr; Log("Sidecar batch stage 1: SKIP stub flush failed"); return;
         }
         const auto patch=ReaderPatchedBlock();
@@ -724,6 +738,8 @@ namespace {
         DWORD ignored=0;
         const bool restored=::VirtualProtect(reinterpret_cast<void*>(cell),8,old,&ignored)!=0;
         readerInstalled=wrote;
+        if(donorEnabled && wrote && flushed && restored)
+            donorGate=reinterpret_cast<ale::donor::Gate*>(memory+ale::donor::gateOffset);
         if (!wrote) readerTelemetry=nullptr;
         Log("Sidecar batch stage 1: "+std::string(wrote&&flushed&&restored?"PASS":wrote?"WARNING":"SKIP")+
             " native binding lookup detour +0x179; flush="+(flushed?"ok":"FAILED")+
@@ -824,6 +840,9 @@ namespace {
     std::shared_ptr<const void> diagnosticLease;
     std::atomic<bool> diagnosticLeaseReady{false};
     unsigned lateTicketCount=0;
+    void DonorActivate(ActivateFn,RE::hkbClipGenerator*,const RE::hkbContext&);
+    bool BeginDonorEnd(RE::hkbClipGenerator*,const RE::hkbContext&) noexcept;
+    void FinishDonorEnd() noexcept;
     void DeactivationObserver(RE::hkbClipGenerator* clip,const RE::hkbContext& ctx){
         const auto original=previousDeactivate.load(std::memory_order_acquire);
         const auto address=reinterpret_cast<std::uintptr_t>(clip);
@@ -838,7 +857,9 @@ namespace {
         }
         // Do not hold a lock across the original hook or read clip memory
         // after teardown. HipGuard's outer hook remains in the chain.
+        const bool ending=donorEnabled && BeginDonorEnd(clip,ctx);
         original(clip,ctx);
+        if(ending)FinishDonorEnd();
         if(ticket.lease){
             ticket.lease.reset();
             try{Log("HKX live stage 141: OBSERVED independent payload handle released after original deactivation chain");}catch(...){}
@@ -1148,7 +1169,8 @@ namespace {
                     }
                 }catch(...){}
             }
-            original(clip, context);
+            if(donorEnabled)DonorActivate(original,clip,context);
+            else original(clip, context);
             EndIdlePilot(pilot,clip,context);
             return;
         }
@@ -1200,7 +1222,8 @@ namespace {
                     match->extended==scope.testID?"PASS":"INCONCLUSIVE")+
                     " thread-local diagnostic ID only; no real replacement selection");}catch(...){}
             }
-            original(clip, context);
+            if(donorEnabled)DonorActivate(original,clip,context);
+            else original(clip, context);
         }
         EndIdlePilot(pilot,clip,context);
         const auto hitsAfter=readerTelemetry?::InterlockedCompareExchange(&readerTelemetry->hits,0,0):0;
@@ -1902,6 +1925,8 @@ namespace {
     QueueProbeStorage leaseStorageBank[2]{};
     QueueContextStorage leaseContextBank[2]{};
     QueueContextStorage& CurrentProbeContext() { return probeContextBank[2*activeLiveProbe+(liveReload?1:0)]; }
+    #include "IdleDonor.inl"
+
     void StopProbeRetry() {
         probeRetryActive.store(false,std::memory_order_release);
         probeWatching.store(false,std::memory_order_release);
@@ -4816,7 +4841,7 @@ namespace {
     public:
         RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const*,
             RE::BSTEventSource<RE::InputEvent*>*) override {
-            if (!liveSuiteArmed.load(std::memory_order_acquire)&&!skeletonRetryPending.load(std::memory_order_acquire))
+            if (!DonorNeedsTick()&&!liveSuiteArmed.load(std::memory_order_acquire)&&!skeletonRetryPending.load(std::memory_order_acquire))
                 return RE::BSEventNotifyControl::kContinue;
             const auto now=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 ProbeClock::now().time_since_epoch()).count());
@@ -4827,7 +4852,7 @@ namespace {
             if (tasks && !probeTaskQueued.exchange(true,std::memory_order_acq_rel)) {
                 try {
                     tasks->AddTask([] {
-                        try { PollProbeLoad(); RunLiveProbeSuite(); PollCatalogSkeleton(); }
+                        try { TickDonor(); PollProbeLoad(); RunLiveProbeSuite(); PollCatalogSkeleton(); }
                         catch (...) { ClearSkeletonRetry(); StopProbeRetry(); liveSuiteArmed.store(false,std::memory_order_release); Log("Live probe suite: exception; stopped"); }
                         probeTaskQueued.store(false,std::memory_order_release);
                     });
@@ -5603,6 +5628,7 @@ namespace {
         try {
             Log("SKSE message: " + std::to_string(msg->type));
             if (msg->type == SKSE::MessagingInterface::kPreLoadGame) {
+                CancelDonor();
                 SuspendSkeletonRetry();
                 liveReadiness.cancel();
                 liveSuiteArmed.store(false,std::memory_order_release);
@@ -5611,11 +5637,12 @@ namespace {
                 else { nextLiveProbe=0; livePhase=LivePhase::waiting; liveWaitingLogged=false; liveReload=false; }
             }
             if (msg->type == SKSE::MessagingInterface::kInputLoaded) InstallProbeInputSink();
-            if (msg->type == SKSE::MessagingInterface::kPostLoad) { AuditBoneConverter("PostLoad"); SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
+            if (msg->type == SKSE::MessagingInterface::kPostLoad) { AuditBoneConverter("PostLoad"); SnapshotNativeCode("PostLoad"); AuditNativeIndexSites("PostLoad"); SKSE::AllocTrampoline(donorEnabled?512:160); InstallNativeReader(); ReportUnsignedSignature("PostLoad"); InstallRegistrationProbe(); }
             if (msg->type == SKSE::MessagingInterface::kPostPostLoad) { InstallRegistrationProbe(); InstallOarOverflowObserver(); }
             if (msg->type == SKSE::MessagingInterface::kDataLoaded) { AuditBoneConverter("DataLoaded"); SnapshotNativeCode("DataLoaded"); AuditNativeIndexSites("DataLoaded"); ReportUnsignedSignature("DataLoaded"); InstallActivationObserver(); InstallDeactivationObserver(); InstallLoaderObserver(); InstallRegistrationProbe(); InstallProbeInputSink(); Scan(); }
             if (nativeEnabled && (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame)) {
-                if (nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
+                if(donorEnabled) StartDonor();
+                if (!donorEnabled && nextLiveProbe<2 && !liveSuiteArmed.load(std::memory_order_acquire)) {
                     liveReadiness.schedule(ProbeClock::now());
                     nextProbeTick.store(0,std::memory_order_relaxed);
                     liveSuiteArmed.store(true,std::memory_order_release);
@@ -5668,6 +5695,10 @@ SKSEPluginLoad(const SKSE::LoadInterface* skse) {
         }
         nativeEnabled = version == REL::Version{1,6,1170,0};
         Log(std::string("Native graph diagnostics: ") + (nativeEnabled ? "enabled (experimental)" : "disabled for unvalidated runtime"));
+        const auto ini=fs::absolute("Data/SKSE/Plugins/AnimationLimitExtender.ini");
+        donorEnabled=nativeEnabled && ::GetPrivateProfileIntW(L"Experimental",L"EnableIdleDonor",0,ini.c_str())==1;
+        Log(donorEnabled?"ALE donor: opt-in; normal queue probe suspended; single native MT_Idle trial":
+                         "ALE donor: OFF (default or unvalidated runtime)");
         const auto* messaging = SKSE::GetMessagingInterface();
         const bool registered = messaging && messaging->RegisterListener(OnMessage);
         Log(std::string("Listener registered: ") + (registered ? "yes" : "no"));
