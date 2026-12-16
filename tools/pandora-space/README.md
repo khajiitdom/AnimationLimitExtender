@@ -1,6 +1,10 @@
-# ALE Pandora 5000 — alat uji untuk MO2
+# ALE Pandora 5000 v0.1.1 — alat uji untuk MO2
 
 Target alat ini adalah mengosongkan 5.000 entri dalam masing-masing roster DefaultMale dan DefaultFemale dengan menyatukan dua jalur ke file animasi yang sama persis. Keduanya merupakan project terpisah. Angkanya tidak dijumlahkan. Batas native tetap sama dan tidak ada jaminan 5.000 slot dapat dipakai di game. Alat ini terpisah dari DLL ALE. Tidak perlu menyalakan uji donor.
+
+## Perbaikan v0.1.1
+
+Versi 0.1.0 dapat menghentikan proses inisialisasi plugin dengan SystemExit 2 saat MO2 dibuka. Ganti file lama dengan file bernama sama. Cukup salin ALE_Pandora_5000.py ke folder plugins. Tidak perlu menjalankan Pandora lagi untuk perbaikan ini. Jika plugin dinonaktifkan setelah error, aktifkan kembali dari pengaturan plugin MO2.
 
 ## Cara pakai
 
@@ -24,6 +28,6 @@ Setiap kali mod animasi atau output Pandora berubah, nonaktifkan patch lama lalu
 - Hanya satu pasangan per basename yang tidak ambigu. Kedua project harus sepakat, file harus aktif, dan hanya satu clip master boleh merujuk alias. Nama dengan konflik OAR/DAR yang terlihat dilewati. Indeks yang dihapus harus berada di atas indeks clip tersimpan maksimum yang ditemukan pada folder Behaviors. Data eksternal, BSA, pencarian lewat skrip, dan konsumen indeks lain tidak bisa divalidasi sepenuhnya.
 - Jalur lama di master diarahkan ke jalur kembar yang sudah ada. Kedua daftar nama memakai nama kembar di posisi yang lebih awal dan menghapus entri kembar yang lebih akhir. Offset fixup dibangun ulang. Alat memeriksa isi roster, semua nama clip dan indeks clip tersimpan setelah penulisan. Indeks roster pada bagian setelah penghapusan dapat bergeser. Urutan binding ketika game berjalan belum terbukti.
 - Kompresi ini hanya membantu jika ada salinan identik. Menambahkan 5.000 file berbeda tanpa duplikat tetap memerlukan backend native tambahan.
-- Mode CLI opsional dengan Python 3.10+ yang diluncurkan lewat MO2 agar Data gabungan terlihat. Sesuaikan jalur. Tanpa --build, hanya laporan dibuat.
+- Mode CLI opsional hanya tersedia di repositori melalui cli/run.py. Simpan folder cli di luar plugins MO2. Gunakan Python 3.10+ yang diluncurkan lewat MO2 agar Data gabungan terlihat. Sesuaikan jalur. Tanpa --build, hanya laporan dibuat.
 
-    python ALE_Pandora_5000.py --data "D:\Skyrim Special Edition\Data" --out "D:\Laporan" --build
+    python cli/run.py --data "D:\Skyrim Special Edition\Data" --out "D:\Laporan" --build

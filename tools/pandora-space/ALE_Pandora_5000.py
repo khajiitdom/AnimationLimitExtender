@@ -1,4 +1,4 @@
-"""Opt-in MO2 tool / CLI. Only reads installed files. Produces a report and optionally a ZIP."""
+"""Opt-in MO2 tool. Only reads installed files. Produces a report and optionally a ZIP."""
 import collections
 import hashlib
 import io
@@ -357,7 +357,7 @@ def createPlugin():
             return "ALE experimental tools"
 
         def version(self):
-            return mobase.VersionInfo(0,1,0)
+            return mobase.VersionInfo(0,1,1)
 
         def description(self):
             return "Bandingkan file HKX aktif dan buat ZIP uji terpisah jika 5.000 pasangan identik."
@@ -426,27 +426,5 @@ def createPlugin():
                 dlg.deleteLater()
     return Tool()
 
-
-def main():
-    import argparse
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--data",type=Path,required=True,help="Merged Skyrim Data directory visible from MO2")
-    ap.add_argument("--out",type=Path,required=True,help="Existing directory outside game and mods")
-    ap.add_argument("--build",action="store_true",help="Create a test ZIP if at least 5000 verified pairs exist")
-    args=ap.parse_args()
-    require(args.out.is_dir() and args.data.is_dir(),"Invalid --data or --out")
-    out=Path(tempfile.mkdtemp(prefix="ALE-5000-",dir=args.out))
-    view=Directory(args.data)
-    result=analyze(view)
-    save_report(out,result[2])
-    print(json.dumps(result[2],indent=2))
-    print("Output:",out)
-    if args.build and len(result[1])>=GOAL:
-        build_zip(out,view,result)
-        print("Verified three-file ZIP. Playback needs in-game testing.")
-    else:
-        print("Report only. No patch generated.")
-
-
-if __name__=="__main__":
-    main()
+# MO2 evaluates single-file plugins in a copy of __main__. Never call
+# a command-line entry point here. MO2 calls createPlugin() itself.
